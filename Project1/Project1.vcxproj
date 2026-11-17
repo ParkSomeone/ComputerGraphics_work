@@ -157,6 +157,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <Text Include="axi.txt" />
     <Text Include="axis.txt" />
     <Text Include="axis_color.txt" />
     <Text Include="cube_color.txt" />

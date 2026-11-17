@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="800" viewBox="0 0 1120 800">
+<rect width="1120" height="800" fill="#f5f7fb"/>
+<text x="48" y="58" font-family="Arial,sans-serif" font-size="30" font-weight="700" fill="#172338">make_model() 부품 배치 예상</text>
+<text x="48" y="91" font-family="Arial,sans-serif" font-size="16" fill="#53647d">현재 init_local_model / set_world_M 행렬 계산을 적용한 가상 결과</text>
+<!-- Isometric cube faces, projected from the current computed centers. -->
+<g stroke="#233248" stroke-width="1.5">
+<!-- Shared projected cube; each group applies x/y-center projection. -->
+<g transform="translate(450 390)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#65a1d6"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#3478b7"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#256196"/></g>
+<g transform="translate(402 272)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#efa253"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#c6752e"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#a95c20"/></g>
+<g transform="translate(594 360)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#f3bd6b"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#d88a36"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#b96c25"/></g>
+<g transform="translate(402 560)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#77bd95"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#4d9b70"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#39865f"/></g>
+<g transform="translate(498 604)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#67b386"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#438f67"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#337a55"/></g>
+<g transform="translate(450 198)"><polygon points="0,-92 96,-48 0,-4 -96,-48" fill="#b29bd8"/><polygon points="-96,-48 0,-4 0,92 -96,48" fill="#8668b4"/><polygon points="96,-48 96,48 0,92 0,-4" fill="#70549d"/></g>
+</g>
+<g font-family="Arial,sans-serif" fill="#172338">
+<text x="808" y="160" font-size="21" font-weight="700">계산상 각 큐브 중심</text>
+<rect x="810" y="184" width="18" height="18" rx="4" fill="#4388c8"/><text x="840" y="199" font-size="16">몸통: (0, 0, 0)</text>
+<rect x="810" y="226" width="18" height="18" rx="4" fill="#d9893a"/><text x="840" y="241" font-size="16">왼팔: (-1, 2, 0)</text>
+<rect x="810" y="268" width="18" height="18" rx="4" fill="#eda94f"/><text x="840" y="283" font-size="16">오른팔: (3, 2, 0)</text>
+<rect x="810" y="310" width="18" height="18" rx="4" fill="#54a779"/><text x="840" y="325" font-size="16">왼다리: (-1, -4, 0)</text>
+<rect x="810" y="352" width="18" height="18" rx="4" fill="#68b98a"/><text x="840" y="367" font-size="16">오른다리: (1, -4, 0)</text>
+<rect x="810" y="394" width="18" height="18" rx="4" fill="#9774c6"/><text x="840" y="409" font-size="16">머리: (0, 4, 0)</text>
+<text x="808" y="477" font-size="18" font-weight="700">size 인자는 현재 적용되지 않음</text>
+<text x="808" y="505" font-size="14" fill="#53647d">local_M의 scale 뒤에 identity 기반</text><text x="808" y="528" font-size="14" fill="#53647d">translate를 대입해 각 큐브가 원본 크기</text><text x="808" y="551" font-size="14" fill="#53647d">2×2×2로 남는 계산입니다.</text>
+<text x="808" y="597" font-size="18" font-weight="700">실제 실행은 이 모양이 나오지 않음</text>
+<text x="808" y="625" font-size="14" fill="#53647d">main()에서 make_model()을 부르지 않고,</text><text x="808" y="648" font-size="14" fill="#53647d">make_model()은 빈 models에 back()을</text><text x="808" y="671" font-size="14" fill="#53647d">호출합니다. 아래 배치는 함수의 행렬식에</text><text x="808" y="694" font-size="14" fill="#53647d">각 모델이 등록된다고 가정한 진단도입니다.</text>
+</g>
+<text x="48" y="770" font-family="Arial,sans-serif" font-size="13" fill="#63738a">cube.obj 정점 범위 [-1,1]³ · 부모의 transform은 현재 모두 기본값(이동 0, 회전 0, 크기 1)</text>
+</svg>
