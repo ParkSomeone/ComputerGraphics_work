@@ -1,263 +1,219 @@
+
 #include <GL/glew.h>
 #include <GL/glfw3.h>
-#include <gl/glm/glm/glm.hpp>
-#include <gl/glm/glm/gtc/matrix_transform.hpp>
+
+#include<gl/glm/glm/glm.hpp>
+#include<gl/glm/glm/gtc/matrix_transform.hpp>
 #include <gl/glm/glm/gtc/type_ptr.hpp>
 
-#include <algorithm>
-#include <cmath>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <sstream>
-#include <stdexcept>
-#include <string>
+
+
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
-// OBJ 파일을 읽어 정점과 그룹별 삼각형 인덱스를 보관합니다.
-// 각 그룹은 cube.obj에서 한 개의 사각형 면(+X/-X/+Y/-Y/+Z/-Z)입니다.
-struct Model {
-    std::vector<glm::vec3> vertices;
-    std::vector<unsigned int> indices;
-    std::vector<GLsizei> groupIndexCounts;
-    std::vector<std::size_t> groupFirstIndices;
-    std::vector<bool>grupe_rotate;
+#define MAX_LINE_LENGTH 512
+using Model_Member_Id = std::uint64_t;
+using Model_Group_Id = std::uint32_t;
+enum class Draw_Type { Points, Triangles, Lines };
+enum class Model_Type { Axis, Cube };
+enum class Camera_Type { Ortho, Perspective };
+enum class MoveMode { Relative, Absolute };//model_set_world_position()에 사용됨 Relative:이동량, Absolute: 절대좌표
+enum class ModelCategory { player, object };//모델 그룹의 카테고리
+
+// OBJ의 f 레코드: PDF 예제처럼 삼각형을 구성하는 세 정점 "인덱스"를 저장합니다.
+struct Tri {
+    unsigned int v1, v2, v3;
 };
 
-GLuint shaderProgram = 0;
-GLuint vao = 0, vbo = 0, ebo = 0;
+struct Line {
+    unsigned int v1, v2;
+};
 
-// OBJ 면 토큰 "정점/텍스처/법선"에서 정점 번호만 꺼냅니다.
-// OBJ 번호는 1부터 시작하지만 C++ 벡터 인덱스는 0부터 시작합니다.
-unsigned int parseVertexIndex(const std::string& token) {
-    const std::size_t slash = token.find('/');
-    const int objIndex = std::stoi(token.substr(0, slash));
-    if (objIndex <= 0) throw std::runtime_error("cube.obj의 면 인덱스가 올바르지 않습니다.");
-    return static_cast<unsigned int>(objIndex - 1);
-}
+struct Model_transform {
+    glm::vec3 translate{ 0.0f };
+    glm::vec3 rotation{ 0.0f };
+    glm::vec3 scale{ 1.0f };
+};
+struct Model_local {
+    glm::vec3 local_axis;
+    glm::vec3 world_axis;
+    glm::vec3 size;
+};
 
-// 정점과 면 그룹을 읽습니다. 각 f 행의 정점 수가 3보다 많으면
-// 삼각형 부채꼴 방식으로 나누므로 다른 다각형 OBJ에도 재사용하기 쉽습니다.
-bool loadObj(const std::string& filename, Model& model) {
-    std::filesystem::path path(filename);
-    if (!std::filesystem::exists(path))
-        path = std::filesystem::path(__FILE__).parent_path() / filename;
+struct Model {
+    std::uint64_t model_id;			//모델의 id값
+    std::optional<std::uint64_t>parent_id = std::nullopt;             //월드좌표계에서 같이 이동할 부모모델
+    std::vector<std::uint64_t> child_ids;
 
-    std::ifstream input(path);
-    if (!input) {
-        std::cerr << "OBJ 파일을 열 수 없습니다: " << path.string() << '\n';
-        return false;
-    }
+    Model_Type model_type;
+    const void* ebo_offset;             //맨 뒤에는 그룹의 마지막 인덱스를 저장해 크기를 구할때(그룹+1-그룹)으로 구하수 있게 함
+    size_t ebo_size;					//각 그룹당 정점 개수
+    bool is_on;                       //면의 켜짐 꺼짐
+    Draw_Type draw_type;                //그리기타입
 
-    std::string line;
-    bool groupHasFaces = false;
-    std::size_t groupStart = 0;
-    auto finishGroup = [&]() {
-        if (groupHasFaces) {
-            model.groupFirstIndices.push_back(groupStart);
-            model.groupIndexCounts.push_back(static_cast<GLsizei>(model.indices.size() - groupStart));
-            groupStart = model.indices.size();
-            groupHasFaces = false;
+    glm::vec3 world_pivot;              //월드 단계 변환에 쓰는 모델 로컬 좌표의 pivot
+    glm::vec3 pivot_offset;             //world_pivot이 위치해야할곳
+    Model_transform transform;          //월드좌표계에서의 모델 변환
+    glm::mat4 local_M{ 1.0f };        //로컬좌표계에서의 변환행렬
+    glm::mat4 world_M{ 1.0f };        //월드좌표계에서의변환행렬
+    //parent는 const형식이 알맞을것 같은데 const로 사용할 방법 강구
+
+
+};
+
+struct Base_model {//base_models의 멤버로 추가할 예정
+    unsigned int  model_offset_list;     //base별 model의 시작지점 저장
+    size_t model_ebo_size;
+    Model_Type model_type;
+    glm::vec3 min;
+    glm::vec3 max;
+};
+
+struct Base_models {
+    std::vector<Base_model> base_info;
+
+    std::vector <glm::vec3> vbo_buffer;                  //vbobuffer
+    std::vector<unsigned int> ebo_buffer;                //삼각형을 구성하는 세 정점 "인덱스"를 저장(veo인계 후 비우기)
+};
+
+struct ModelGroup {
+    ModelCategory category;
+    std::uint64_t root_model_id;
+    std::unordered_map<std::uint64_t, std::uint64_t> parts;		//1.그룹 내의 번호, 그룹내 모델의 실제 id
+};
+
+using ModelGroupId = std::uint64_t;
+using GroupModelId = std::uint32_t;
+
+struct ModelRef {
+    ModelGroupId group_id;
+    GroupModelId model_id;
+};
+
+struct Model {
+    GroupModelId model_id = 0;
+    Model_Type model_type{};
+    Draw_Type draw_type{};
+
+    std::optional<GroupModelId> parent_id;
+    std::vector<GroupModelId> child_ids;
+
+    glm::vec3 world_pivot{ 0.0f };
+    glm::vec3 pivot_offset{ 0.0f };
+    Model_transform transform{};
+
+    glm::mat4 local_M{ 1.0f };
+    glm::mat4 world_M{ 1.0f };
+    size_t ebo_size = 0;
+    const void* ebo_offset = nullptr;
+    bool is_on = true;
+};
+
+struct ModelCreateInfo {
+    Model_Type model_type;
+    Draw_Type draw_type;
+    ModelCategory root_category; // 부모가 없을 때 새 그룹의 분류
+
+    glm::vec3 local_axis;
+    glm::vec3 world_axis;
+    glm::vec3 size;
+    glm::vec3 parent_anchor_pos;
+};
+
+struct ModelGroup {
+    ModelCategory category;
+    std::unordered_map<GroupModelId, Model> members;
+    std::vector<GroupModelId> creation_order;
+    GroupModelId next_member_id = 1; // 0은 루트 모델
+};
+
+class ModelStore {
+public:
+    std::optional<ModelRef> create_model(const Base_models& bases, const ModelCreateInfo& info, std::optional<ModelRef> parent = std::nullopt) {
+        Model model{};
+
+        if (!load_model(bases, info.model_type, info.draw_type, model)) {
+            return std::nullopt;
         }
-    };
 
-    while (std::getline(input, line)) {
-        std::istringstream row(line);
-        std::string kind;
-        row >> kind;
-        if (kind == "v") {
-            glm::vec3 vertex;
-            if (row >> vertex.x >> vertex.y >> vertex.z) model.vertices.push_back(vertex);
-        } else if (kind == "g" || kind == "o") {
-            // 새 그룹/오브젝트가 시작되면 이전 그룹의 인덱스 범위를 확정합니다.
-            finishGroup();
-        } else if (kind == "f") {
-            std::vector<unsigned int> polygon;
-            std::string token;
-            while (row >> token) polygon.push_back(parseVertexIndex(token));
-            if (polygon.size() < 3) continue;
-            // 면을 삼각형으로 분해해 OpenGL의 GL_TRIANGLES 형식으로 저장합니다.
-            for (std::size_t i = 1; i + 1 < polygon.size(); ++i) {
-                model.indices.push_back(polygon[0]);
-                model.indices.push_back(polygon[i]);
-                model.indices.push_back(polygon[i + 1]);
+        ModelGroupId group_id;
+        GroupModelId member_id;
+
+        if (parent.has_value()) {
+            // 자식은 부모와 같은 그룹에 들어감
+            auto group_it = groups_.find(parent->group_id);
+            if (group_it == groups_.end()) return std::nullopt;
+
+            auto parent_it =
+                group_it->second.members.find(parent->model_id);
+            if (parent_it == group_it->second.members.end()) {
+                return std::nullopt;
             }
-            groupHasFaces = true;
+
+            group_id = parent->group_id;
+            member_id = group_it->second.next_member_id++;
+            model.parent_id = parent->model_id;
         }
-    }
-    finishGroup();
-    return !model.vertices.empty() && !model.indices.empty();
-}
+        else {
+            // 최상위 모델은 새 그룹의 0번 멤버
+            group_id = next_group_id_++;
+            member_id = 0;
+            model.parent_id = std::nullopt;
 
-std::string readTextFile(const std::string& filename) {
-    std::filesystem::path path(filename);
-    if (!std::filesystem::exists(path)) path = std::filesystem::path(__FILE__).parent_path() / filename;
-    std::ifstream file(path);
-    if (!file) throw std::runtime_error("셰이더 파일을 열 수 없습니다: " + path.string());
-    std::ostringstream text;
-    text << file.rdbuf();
-    return text.str();
-}
-
-GLuint compileShader(GLenum type, const std::string& source) {
-    GLuint shader = glCreateShader(type);
-    const char* sourceText = source.c_str();
-    glShaderSource(shader, 1, &sourceText, nullptr);
-    glCompileShader(shader);
-    GLint ok = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024] = {};
-        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        glDeleteShader(shader);
-        throw std::runtime_error(std::string("셰이더 컴파일 실패: ") + log);
-    }
-    return shader;
-}
-
-GLuint createShaderProgram() {
-    GLuint vs = compileShader(GL_VERTEX_SHADER, readTextFile("vertex.glsl"));
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, readTextFile("fragment.glsl"));
-    GLuint program = glCreateProgram();
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    glLinkProgram(program);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok = GL_FALSE;
-    glGetProgramiv(program, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024] = {};
-        glGetProgramInfoLog(program, sizeof(log), nullptr, log);
-        glDeleteProgram(program);
-        throw std::runtime_error(std::string("셰이더 링크 실패: ") + log);
-    }
-    return program;
-}
-
-void createBuffers(const Model& model) {
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, model.vertices.size() * sizeof(glm::vec3), model.vertices.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), nullptr);
-    glEnableVertexAttribArray(0);
-    glGenBuffers(1, &ebo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, model.indices.size() * sizeof(unsigned int), model.indices.data(), GL_STATIC_DRAW);
-}
-
-// cube.obj의 그룹은 마주 보는 면 쌍으로 저장되어 있습니다:
-// 0/1, 2/3, 4/5. 큐브 본체는 고정된 채 항상 여섯 면을 그립니다.
-// 선택한 쌍에 속하는 정점에만 중심축 기준 회전 행렬을 적용합니다.
-void drawScene(GLFWwindow* window, const Model& model, int pairIndex, float angle) {
-    int width = 0, height = 0;
-    glfwGetFramebufferSize(window, &width, &height);
-    glViewport(0, 0, width, height);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glUseProgram(shaderProgram);
-
-    // 회전 축은 선택된 마주 보는 면 쌍에 대응합니다.
-    // 1: ±X 면 쌍을 Y축 중심으로, 2: ±Y 면 쌍을 Z축 중심으로,
-    // 3: ±Z 면 쌍을 X축 중심으로 회전합니다. 나머지 네 면은 정지 상태입니다.
-    glm::vec3 axis(0.0f);
-    if (pairIndex == 0) axis.y = 1.0f;
-    else if (pairIndex == 1) axis.z = 1.0f;
-    else axis.x = 1.0f;
-
-    const glm::mat4 view = glm::lookAt(glm::vec3(4.0f, 3.0f, 5.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
-    const glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 100.0f);
-    const glm::mat4 baseModel(1.0f); // 전체 큐브의 자세는 시간에 따라 바뀌지 않습니다.
-
-    glBindVertexArray(vao);
-    for (int side = 0; side < static_cast<int>(model.groupIndexCounts.size()); ++side) {
-        glm::mat4 faceModel = baseModel;
-        // 선택한 두 그룹만 움직입니다. 나머지 면에는 단위 행렬을 사용합니다.
-        if (side == pairIndex * 2 || side == pairIndex * 2 + 1)
-            faceModel = glm::rotate(baseModel, angle, axis);
-        const glm::mat4 transform = projection * view * faceModel;
-        const GLint location = glGetUniformLocation(shaderProgram, "transform");
-        glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(transform));
-        const void* offset = reinterpret_cast<const void*>(model.groupFirstIndices[side] * sizeof(unsigned int));
-        glDrawElements(GL_TRIANGLES, model.groupIndexCounts[side], GL_UNSIGNED_INT, offset);
-    }
-}
-
-// 키보드 조작: 1/2/3은 회전할 마주 보는 면 쌍(+X/-X, +Y/-Y, +Z/-Z),
-// Space는 일시정지/재개, +/-는 회전 속도, ESC는 종료입니다.
-// rotating은 숫자키 입력부터 360도 도달까지의 짧은 애니메이션 상태입니다.
-struct Controls { int pairIndex = 0; bool rotating = false; float speed = 90.0f; float angle = 0.0f; double lastFrameTime = 0.0; };
-void keyCallback(GLFWwindow* window, int key, int, int action, int) {
-    if (action != GLFW_PRESS) return;
-    auto* controls = static_cast<Controls*>(glfwGetWindowUserPointer(window));
-    if (key == GLFW_KEY_ESCAPE) {
-        glfwSetWindowShouldClose(window, GLFW_TRUE);
-    } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_3) {
-        // 숫자를 누른 순간 선택 쌍을 정하고 0도에서 출발합니다.
-        // 회전 중 다시 누르면 새 선택 면이 새 1회 회전을 시작합니다.
-        controls->pairIndex = key - GLFW_KEY_1;
-        controls->angle = 0.0f;
-        controls->rotating = true;
-    }
-}
-
-int main() {
-    Model model;
-    if (!loadObj("cube.obj", model)) {
-        std::cerr << "cube.obj에 읽을 수 있는 정점/면 데이터가 없습니다.\n";
-        return 1;
-    }
-    if (model.groupIndexCounts.size() < 6) {
-        std::cerr << "cube.obj에 6개 면 그룹이 필요합니다.\n";
-        return 1;
-    }
-    if (!glfwInit()) { std::cerr << "GLFW 초기화 실패\n"; return 1; }
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    GLFWwindow* window = glfwCreateWindow(900, 700, "Opposite Cube Faces - 002", nullptr, nullptr);
-    if (!window) { glfwTerminate(); std::cerr << "창 생성 실패\n"; return 1; }
-    glfwMakeContextCurrent(window);
-    glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK) {
-        glfwDestroyWindow(window); glfwTerminate(); std::cerr << "GLEW 초기화 실패\n"; return 1;
-    }
-    while (glGetError() != GL_NO_ERROR) {} // GLEW 초기화에서 발생할 수 있는 선행 OpenGL 오류를 비웁니다.
-
-    Controls controls;
-    glfwSetWindowUserPointer(window, &controls);
-    glfwSetKeyCallback(window, keyCallback);
-    glEnable(GL_DEPTH_TEST);
-    glClearColor(0.06f, 0.08f, 0.12f, 1.0f);
-    try {
-        shaderProgram = createShaderProgram();
-        createBuffers(model);
-        controls.lastFrameTime = glfwGetTime();
-        while (!glfwWindowShouldClose(window)) {
-            const double now = glfwGetTime();
-            const float deltaSeconds = static_cast<float>(now - controls.lastFrameTime);
-            controls.lastFrameTime = now;
-            if (controls.rotating) {
-                controls.angle += glm::radians(controls.speed) * deltaSeconds;
-                // 360도에 도달하면 정확히 한 바퀴에서 멈추고 추가 회전을 하지 않습니다.
-                if (controls.angle >= 6.28318530718f) {
-                    controls.angle = 0.0f;
-                    controls.rotating = false;
-                }
-            }
-            drawScene(window, model, controls.pairIndex, controls.angle);
-            glfwSwapBuffers(window);
-            glfwPollEvents();
+            ModelGroup new_group{};
+            new_group.category = info.root_category;
+            groups_.emplace(group_id, std::move(new_group));
         }
-        glDeleteBuffers(1, &ebo); glDeleteBuffers(1, &vbo); glDeleteVertexArrays(1, &vao);
-        glDeleteProgram(shaderProgram);
-    } catch (const std::exception& error) {
-        std::cerr << "오류: " << error.what() << '\n';
-    }
-    glfwDestroyWindow(window);
-    glfwTerminate();
-    return 0;
-}
 
+        model.model_id = member_id;
+
+        ModelGroup& group = groups_.at(group_id);
+        auto [model_it, inserted] =
+            group.members.emplace(member_id, std::move(model));
+
+        if (!inserted) return std::nullopt;
+
+        group.creation_order.push_back(member_id);
+
+        // 요청한 초기화 순서
+        init_local_model(
+            model_it->second,
+            info.local_axis,
+            info.world_axis,
+            info.size);
+
+        init_world_model(
+            model_it->second,
+            model_it->second.parent_id,
+            info.parent_anchor_pos);
+
+        if (parent.has_value()) {
+            group.members.at(parent->model_id)
+                .child_ids.push_back(member_id);
+        }
+
+        set_world_M(ModelRef{ group_id, member_id });
+        return ModelRef{ group_id, member_id };
+    }
+
+    Model* find_model(ModelRef ref);
+
+    void move(ModelRef ref, /* 이동 인자 */);
+    void rotate(ModelRef ref, const glm::vec3& delta);
+    void resize(ModelRef ref, const glm::vec3& delta);
+
+    void update_dirty_world_matrices();
+
+private:
+    std::unordered_map<ModelGroupId, ModelGroup> groups_;
+    ModelGroupId next_group_id_ = 1;
+
+    void init_world_model(
+        Model& model,
+        std::optional<GroupModelId> parent_id,
+        const glm::vec3& parent_anchor_pos);
+
+    void set_world_M(ModelRef ref);
+};

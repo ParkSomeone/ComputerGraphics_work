@@ -28,11 +28,20 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <optional>//포인터의 NULL값(nullptr) 뿐만아니라 다른 변수의 NULL값도 가능하도록 하는 라이브러리
+#include<unordered_map>//모델을 id값 기반으로 검색할수 있는 라이브러리
+#include<limits>//변수값이 최대로 도달했는지 확인하기 위한 라이브러리
+
 
 #define MAX_LINE_LENGTH 512
+using Model_Member_Id = std::uint64_t;
+using Model_Group_Id= std::uint32_t;
 enum class Draw_Type { Points, Triangles, Lines };
 enum class Model_Type { Axis, Cube };
 enum class Camera_Type { Ortho, Perspective };
+enum class MoveMode { Relative, Absolute };//model_set_world_position()에 사용됨 Relative:이동량, Absolute: 절대좌표
+enum class ModelCategory{player, object};//모델 그룹의 카테고리
+
 // OBJ의 f 레코드: PDF 예제처럼 삼각형을 구성하는 세 정점 "인덱스"를 저장합니다.
 struct Tri{
 	unsigned int v1, v2, v3;
@@ -54,40 +63,80 @@ struct Model_local {
 };
 
 struct Model {
-	size_t model_num;
+	std::uint64_t model_id;			//모델의 id값
+	std::optional<std::uint64_t>parent_id = std::nullopt;             //월드좌표계에서 같이 이동할 부모모델
+	std::vector<std::uint64_t> child_ids;
+
+	Model_Type model_type;
 	const void* ebo_offset;             //맨 뒤에는 그룹의 마지막 인덱스를 저장해 크기를 구할때(그룹+1-그룹)으로 구하수 있게 함
-	size_t ebo_size;                  //각 그룹당 정점 개수
-	bool face_on;                       //면의 켜짐 꺼짐
+	size_t ebo_size;					//각 그룹당 정점 개수
+	bool is_on;                       //면의 켜짐 꺼짐
 	Draw_Type draw_type;                //그리기타입
 
 	glm::vec3 world_pivot;              //월드 단계 변환에 쓰는 모델 로컬 좌표의 pivot
-
 	glm::vec3 pivot_offset;             //world_pivot이 위치해야할곳
 	Model_transform transform;          //월드좌표계에서의 모델 변환
 	glm::mat4 local_M{ 1.0f };        //로컬좌표계에서의 변환행렬
 	glm::mat4 world_M{ 1.0f };        //월드좌표계에서의변환행렬
 	//parent는 const형식이 알맞을것 같은데 const로 사용할 방법 강구
 
-	Model* parent = nullptr;             //월드좌표계에서 같이 이동할 부모모델, 
+
 };
 
 struct Base_model{//base_models의 멤버로 추가할 예정
 	unsigned int  model_offset_list;     //base별 model의 시작지점 저장
-	size_t model_vertex_size;
+	size_t model_ebo_size;
 	Model_Type model_type;
-	unsigned int ebo_buffer;                //삼각형을 구성하는 세 정점 "인덱스"를 저장(veo인계 후 비우기)
 	glm::vec3 min;
 	glm::vec3 max;
 };
 
 struct Base_models {
-	std::vector<unsigned int> model_offset_list;     //base별 model의 시작지점 저장
-	std::vector<size_t>model_ebo_size;
-	std::vector<Model_Type>model_type;
+	std::vector<Base_model> base_info;
+
 	std::vector <glm::vec3> vbo_buffer;                  //vbobuffer
 	std::vector<unsigned int> ebo_buffer;                //삼각형을 구성하는 세 정점 "인덱스"를 저장(veo인계 후 비우기)
-	std::vector<glm::vec3>min;
-	std::vector<glm::vec3>max;
+};
+
+struct ModelGroup {
+	ModelCategory category;
+	std::uint64_t root_model_id;
+	std::unordered_map<std::uint64_t, std::uint64_t> parts;		//1.그룹 내의 번호, 그룹내 모델의 실제 id
+};
+
+class	 {		//AI도움으로 생성한 class
+private:
+	Model_Group_Id next_group_id_ = 0;
+	
+
+	std::unordered_map<std::uint64_t, Model> models_;
+	std::unordered_map<std::uint64_t, ModelGroup> model_groups_;		//그룹 번호, 모델그룹구조체
+public:
+	std::uint64_t create_model(std::optional<std::uint64_t> parent_id = std::nullopt) {//모델 생성
+		if (next_model_id_ == std::numeric_limits<std::uint64_t>::max()) {//사용가능한 id가 전부 차면
+			throw std::overflow_error("ModelId가 모두 사용되었습니다.");
+		}
+
+		const std::uint64_t id = next_model_id_++;
+		models_.emplace(id, Model{ id, parent_id, {} });		//id와 모델 생성
+
+		if (parent_id.has_value()) {							//부모인자가 std::nullopt가 아니면
+			auto parent = models_.find(*parent_id);				//부모 id찾아서 			
+			if (parent == models_.end()) {
+				models_.erase(id);
+				throw std::out_of_range("부모 모델 ID를 찾을 수 없습니다.");
+			}
+			parent->second.child_ids.push_back(id);				//대입
+		}
+
+		return id;
+	}
+
+	Model* find_model(std::uint64_t id) {
+		auto it = models_.find(id);
+		return it != models_.end() ? &it->second : nullptr;
+	}
+
 };
 
 struct Camera_transform {
@@ -155,8 +204,7 @@ bool read_obj_file(const char* filename, Base_models& models,Model_Type type) {
 		return false;
 	}
 
-	Model model;
-	size_t befor_vbo_size = models.vbo_buffer.size();
+	Base_model base;
 	size_t befor_ebo_size = models.ebo_buffer.size();
 	size_t vector_offset = models.vbo_buffer.size();
 	glm::vec3 min_pos(0.0f);
@@ -205,17 +253,20 @@ bool read_obj_file(const char* filename, Base_models& models,Model_Type type) {
 
 	}
 
-	if (models.vbo_buffer.size() ==befor_vbo_size || models.ebo_buffer.size() == befor_ebo_size) {
+	if (models.vbo_buffer.size() == vector_offset || models.ebo_buffer.size() == befor_ebo_size) {
 		std::fclose(file);
 		std::cerr << "OBJ에 정점 또는 면이 없습니다.\n";
 		return false;
 	}
 
-	models.model_offset_list.push_back(befor_ebo_size);              //base model의 ebo offset
-	models.model_ebo_size.push_back(models.ebo_buffer.size() - befor_ebo_size);
-	models.max.push_back(max_pos);
-	models.min.push_back(min_pos);
-	models.model_type.push_back(type);
+	base.model_offset_list = befor_ebo_size;              //base model의 ebo offset
+	base.model_ebo_size = models.ebo_buffer.size() - befor_ebo_size;
+	base.max = max_pos;
+	base.min = min_pos;
+	base.model_type = type;
+
+	models.base_info.push_back(base);
+
 	return true;
 }
 
@@ -249,22 +300,20 @@ bool init_camera_viewport(Camera camera, const GLint x, const GLint y, const GLs
 }
 
 
-bool load_model(const Base_models& base, const Model_Type m_type, const Draw_Type d_type, Model& model) {
-	size_t base_num;
-	for (base_num = 0; base.model_type[base_num] != m_type; base_num++) {//반복문 조건 이쁘게 다시 만들어보기
-		if (base_num >= base.model_offset_list.size()) {
-			std::cerr << "not found model_type" << std::endl;
-			return false;
+bool load_model(const Base_models& bases, const Model_Type m_type, const Draw_Type d_type, Model& model) {
+	for (const Base_model& base : bases.base_info) {
+		if (base.model_type == m_type) {
+			model.model_type = m_type;
+			model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list * sizeof(unsigned int));
+			model.draw_type = d_type;
+			model.ebo_size = base.model_ebo_size;
+			model.is_on = true;
+			return true;
 		}
 	}
 
-	model.model_num = base_num;
-	model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list[base_num] * sizeof(unsigned int));
-	model.draw_type = d_type;
-	model.ebo_size = base.model_ebo_size[base_num];
-	model.face_on = true;
-
-	return true;
+	std::cerr << "not found model_type" << std::endl;
+	return false;
 }
 //
 // M(self,world)=M(parent,world)* M(self,transe)*M(self,local)
@@ -283,7 +332,7 @@ void init_local_model(Model& model, glm::vec3 local_axis,glm::vec3 world_axis, g
 	glm::mat4 local_M(1.0f);                            //로컬좌표계 내에서 초기 변환
 	model.local_M = glm::translate(model.local_M, local_pivot);
 	model.local_M = glm::scale(model.local_M, size);
-	model.world_pivot = glm::vec3(model.local_M * glm::vec4(world_axis, 1.0f));
+	model.world_pivot = glm::vec3(model.local_M * glm::vec4(world_axis, 1.0f));		//변환전에 잡은 world_axis를 변환행렬에 맞춰 보정
 }
 glm::mat4 make_child_pose_in_parent(const Model& model){//부모 모델에 맞춰 자식모델의 변환행렬 반환
 														//자식모델이 rotate하거나 scale할때 갱신
@@ -313,11 +362,14 @@ bool init_world_model(Model& model, Model* parent_model,const glm::vec3 parent_a
 	return true;
 }
 
+void model_set_translate(Model& model, MoveMode type, glm::vec3 moveVector) {
+	if (type == MoveMode::Relative) { model.transform.translate += moveVector; }
+	else { model.transform.translate = moveVector; }
+}
 
 void model_move(Model& model,glm::bvec3 rotate_axis, glm::vec3 rotate_offset, float speed) {//목표: model.rotate값을 기준으로 어느방향을 정하고,이동값을 구하기
-
-	//model_transformation함수의 glm::vec3 delta_move인자를 여기서 만든다.
-	//model_transformation에서 delta_rotate 적용 후 이 함수를 사용하는가 아니면 이 함수를 먼저 실행해 model_transformation의 인자로 넘기는가
+	// glm::bvec3 rotate_axis 회전 적용할 모델rotate
+	// glm::vec3 rotate_offset model의 기준으로 어느방향으로 이동할지(model의 rotate값 그대로 적용:0.0f ,0.0f, 0.0f)
 	glm::vec3 base_rotate;
 	base_rotate.x = (rotate_axis.x ? model.transform.rotation.x : 0.0f);
 	base_rotate.y = (rotate_axis.y ? model.transform.rotation.y : 0.0f);
@@ -347,15 +399,9 @@ void set_world_M(Model& model) {
 	const glm::mat4 child_in_parent = offset_M * pose * model.local_M;
 
 	if (model.parent != nullptr) { 
-		glm::mat4 parent_trance_M = glm::translate(glm::mat4(1.0f), model.parent->transform.translate);
-		glm::mat4 parent_rotate_M= glm::mat4(1.0f);
-		glm::mat4 parent_sclae_M = glm::mat4(1.0f);
-		parent_rotate_M = glm::rotate(parent_rotate_M, model.parent->transform.rotation.x, glm::vec3(1, 0, 0));                     //x축을 기준으로하는 최종이동방향을 구한다
-		parent_rotate_M = glm::rotate(parent_rotate_M, model.parent->transform.rotation.y, glm::vec3(0, 1, 0));                     //y축을 기준으로하는 최종이동방향을 구한다
-		parent_rotate_M = glm::rotate(parent_rotate_M, model.parent->transform.rotation.z, glm::vec3(0, 0, 1));
-		parent_sclae_M = glm::scale(parent_sclae_M, model.parent->transform.scale);
+		const glm::mat4 parent_pos = make_child_pose_in_parent(*model.parent);
 
-		model.world_M = parent_trance_M * parent_rotate_M * parent_sclae_M * child_in_parent;
+		model.world_M = parent_pos * child_in_parent;
 	}
 	else { model.world_M = child_in_parent; }
 }
@@ -445,7 +491,7 @@ void drawScene(int width, int height, const std::vector<Model>& models, const st
  //   for (const Camera& camera : cameras) {
  //       Camera camera;      //for (const Model& model : models)로 대체할 예정
 		//카메라 위치와 바라보는 방향
-	const glm::mat4 V = glm::lookAt(glm::vec3(0.0f,10.0f, 10.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const glm::mat4 V = glm::lookAt(glm::vec3(10.0f,10.0f,10.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 	const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
 	const glm::mat4 P = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 100.0f);
 
@@ -457,7 +503,7 @@ void drawScene(int width, int height, const std::vector<Model>& models, const st
 		for (const Model& model : models) {
 			const glm::mat4 transform = P * V * model.world_M;
 			glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(transform));
-			if (model.face_on && model.ebo_size > 0) {
+			if (model.is_on && model.ebo_size > 0) {
 				if (model.draw_type == Draw_Type::Lines) { glDrawElements(GL_LINES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset); }
 				else if (model.draw_type == Draw_Type::Triangles) { glDrawElements(GL_TRIANGLES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset); }
 			}
@@ -476,22 +522,22 @@ void key_callback(GLFWwindow* window, int key, int, int action, int) {
 		glfwSetWindowShouldClose(window, GLFW_TRUE);
 		return;
 	case GLFW_KEY_1:
-		if (model.size() >= 1) { model[0].face_on = !model[0].face_on; }
+		if (model.size() >= 1) { model[0].is_on = !model[0].is_on; }
 		break;
 	case GLFW_KEY_2:
-		if (model.size() >= 2) { model[1].face_on = !model[1].face_on; }
+		if (model.size() >= 2) { model[1].is_on = !model[1].is_on; }
 		break;
 	case GLFW_KEY_3:
-		if (model.size() >= 3) { model[2].face_on = !model[2].face_on; }
+		if (model.size() >= 3) { model[2].is_on = !model[2].is_on; }
 		break;
 	case GLFW_KEY_4:
-		if (model.size() >= 4) { model[3].face_on = !model[3].face_on; }
+		if (model.size() >= 4) { model[3].is_on = !model[3].is_on; }
 		break;
 	case GLFW_KEY_5:
-		if (model.size() >= 5) { model[4].face_on = !model[4].face_on; }
+		if (model.size() >= 5) { model[4].is_on = !model[4].is_on; }
 		break;
 	case GLFW_KEY_6:
-		if (model.size() >= 6) { model[5].face_on = !model[5].face_on; }
+		if (model.size() >= 6) { model[5].is_on = !model[5].is_on; }
 		break;
 	case GLFW_KEY_9:
 		if (model.size() >= 6) { model_resize(model[1],glm::vec3(3,3,3)); }
@@ -620,6 +666,7 @@ bool make_model(const Base_models& bases, std::vector<Model>& models) {
 		init_world_model(models.back(), &models[0], glm::vec3(0, 3, 0));
 		set_world_M(models.back());
 	}
+	model_set_translate(models[1], MoveMode::Relative, glm::vec3(0, 10, 0));
 	if (load_model(bases, Model_Type::Axis, Draw_Type::Lines, temp_model)) {
 		models.push_back(temp_model);
 		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), glm::vec3(20, 20, 20));
