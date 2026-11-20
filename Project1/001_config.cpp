@@ -56,9 +56,9 @@ struct Model_transform {
 	glm::vec3 rotation{ 0.0f };
 	glm::vec3 scale{ 1.0f };
 };
-struct Model_local {
-	glm::vec3 local_axis;
-	glm::vec3 world_axis;
+struct Model_local {//사용 하지 않은 구조체(init_local_model함수에 인자값과 같은 역할의 변수가 있는것 같음)
+	glm::vec3 local_axis;//local좌표계에서 축이 되는 위치
+	glm::vec3 world_axis;//world좌표계에서 축이되는 좌표계?
 	glm::vec3 size;
 };
 
