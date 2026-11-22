@@ -70,7 +70,7 @@ using Model_GroupId = std::uint64_t;
 using Model_Member = std::uint32_t;
 
 //모델 레퍼런스
-struct ModelRef {
+struct Model_Ref {
 	Model_GroupId group_id;
 	Model_Member model_id;
 };
@@ -118,12 +118,14 @@ private:
 	std::unordered_map<Model_GroupId, ModelGroup> groups_;
 	Model_GroupId next_group_id_ = 1;
 
-	void init_world_model(Model& model, std::optional<Model_Member> parent_id, const glm::vec3& parent_anchor_pos);
+	void init_world_model(Model& model, std::optional<Model_Member> parent_id, const glm::vec3& parent_anchor_pos) {
 
-	void set_world_M(ModelRef ref);
+	}
+
+	void set_world_M(Model_Ref ref);
 
 public:
-	std::optional<ModelRef> create_model(const Base_models& bases, const ModelCreateInfo& info, std::optional<ModelRef> parent = std::nullopt) {
+	std::optional<Model_Ref> create_model(const Base_models& bases, const ModelCreateInfo& info, std::optional<Model_Ref> parent = std::nullopt) {
 		Model model{};	//초기활할 값을 담을 임시model 선언
 
 		if (!load_model(bases, info.model_type, info.draw_type, model)) {
@@ -179,11 +181,11 @@ public:
 			group.members.at(parent->model_id).child_ids.push_back(member_id);
 		}
 
-		set_world_M(ModelRef{ group_id, member_id });
-		return ModelRef{ group_id, member_id };
+		set_world_M(Model_Ref{ group_id, member_id });
+		return Model_Ref{ group_id, member_id };
 	}
 
-	Model* find_model(ModelRef ref) {
+	Model* find_model(Model_Ref ref) {
 		auto group_iter = groups_.find(ref.group_id);
 		if (group_iter == groups_.end()) {
 			std::cerr << "ModelStore<<find_model() cannot found group";
@@ -197,19 +199,56 @@ public:
 		return &model_iter->second;
 	}
 
-	void move(ModelRef ref, /* 이동 인자 */);
-	void rotate(ModelRef ref, const glm::vec3& delta);
-	void resize(ModelRef ref, const glm::vec3& delta);
+	void move(Model_Ref ref, glm::bvec3 rotate_axis, glm::vec3 rotate_offset, float speed) {
+		auto model = find_model(ref);
+		// glm::bvec3 rotate_axis 회전 적용할 모델rotate
+		// glm::vec3 rotate_offset model의 기준으로 어느방향으로 이동할지(model의 rotate값 그대로 적용:0.0f ,0.0f, 0.0f)
+		glm::vec3 base_rotate;
+		base_rotate.x = (rotate_axis.x ? model->transform.rotation.x : 0.0f);
+		base_rotate.y = (rotate_axis.y ? model->transform.rotation.y : 0.0f);
+		base_rotate.z = (rotate_axis.z ? model->transform.rotation.z : 0.0f);
+		const glm::vec3 angles = glm::radians(base_rotate + rotate_offset);        //모델이 바라보는 방향과 모델을 기준으로 이동할 방향을 합친다
+		glm::mat4 rotate_dir(1.0f);
+		rotate_dir = glm::rotate(rotate_dir, angles.x, glm::vec3(1, 0, 0));                     //x축을 기준으로하는 최종이동방향을 구한다
+		rotate_dir = glm::rotate(rotate_dir, angles.y, glm::vec3(0, 1, 0));                     //y축을 기준으로하는 최종이동방향을 구한다
+		rotate_dir = glm::rotate(rotate_dir, angles.z, glm::vec3(0, 0, 1));                     //z 축을 기준으로하는 최종이동방향을 구한다
 
-	void update_dirty_world_matrices();
+		const glm::vec3 local_forward(0.0f, 0.0f, -1.0f);     //rotate가 0,0,0이면 z축의 음의 방향으로 이동(정면: -z)
+		//필요시 model의 멤버변수로 입력할 예정
+		glm::vec3 move_dir = glm::normalize(glm::vec3((rotate_dir)*glm::vec4(local_forward, 0.0f)));
+		model->transform.translate += move_dir * speed;
+	}
+	void rotate(Model_Ref ref, const glm::vec3& delta_rotate) {
+		auto model = find_model(ref);
+		model->transform.rotation += delta_rotate;
+	}
+	void resize(Model_Ref ref, const glm::vec3& delta_size) {
+		auto model = find_model(ref);
+		model->transform.scale += delta_size;
+	}
+
+	glm::mat4 make_pose(Model& model){
+		glm::mat4 pose(1.0f);
+
+		// 이 이동값은 부모 로컬 좌표계의 이동으로 해석합니다.
+		pose = glm::translate(pose, model.transform.translate);
+		pose = glm::translate(pose, model.world_pivot);
+
+		pose = glm::rotate(pose, glm::radians(model.transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+		pose = glm::rotate(pose, glm::radians(model.transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+		pose = glm::rotate(pose, glm::radians(model.transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+
+		pose = glm::scale(pose, model.transform.scale);
+		pose = glm::translate(pose, -model.world_pivot);
+
+		return pose;
+	}
+
+	void update_dirty_world_matrices() {
+		
+
+	}
 
 
 };
 
-
-void ModelStore::rotate(ModelRef ref, const glm::vec3& delta) {
-	ref.group_id
-}
-void model_resize(Model& model, glm::vec3 delta_size) {
-	model.transform.scale += delta_size;
-}
