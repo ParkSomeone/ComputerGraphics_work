@@ -28,6 +28,8 @@
 #define MAX_LINE_LENGTH 512
 using Model_Member_Id = std::uint64_t;
 using Model_Group_Id = std::uint32_t;
+using Camera_Id = std::uint64_t;
+
 enum class Draw_Type { Points, Triangles, Lines };
 enum class Model_Type { Axis, Cube };
 enum class Camera_Type { Ortho, Perspective };
@@ -98,8 +100,7 @@ struct Model {
 	bool is_on = true;
 	bool world_M_dirty = true;
 };
-
-//모델 생성시 초기화 할대 사용하는 값
+//모델 생성시 초기화 할때 사용하는 값
 struct ModelCreateInfo {
 	Model_Type model_type;
 	Draw_Type draw_type;
@@ -110,12 +111,45 @@ struct ModelCreateInfo {
 	glm::vec3 size;
 	glm::vec3 parent_anchor_pos;
 };
-
 struct ModelGroup {
 	ModelCategory category;
 	std::unordered_map<Model_Member, Model> members;
 	std::vector<Model_Member> creation_order;		//members의 순회순서를 지정하기 위해 멤버모델 id값의 vector저장(추가,삭제시 갱신 필요)
 	Model_Member next_member_id = 1; // 0은 루트 모델(ModelStore의 create_model에서 0을 수여받고, 그 이후에 여기를 참조하므로 기본값은 1)
+};
+
+
+struct Camera_transform {
+	glm::vec3 translate{ 0.0f };
+	glm::vec3 rotation{ 0.0f };
+};
+struct Camera_pose {
+	glm::vec3 eye;
+	glm::vec3 at;
+	glm::vec3 up;
+};
+struct Camera_projection {
+	float fov;
+	float near;
+	float far;
+};
+struct Camera_viewport {
+	GLint x;            //출력시작값
+	GLint y;
+	GLsizei width;      //출력너비,폭
+	GLsizei height;
+};
+struct Camera {
+	Model* parent;  //카메라가 위치할 부모모델
+	glm::vec3 pivot;//부모모델의 어디에 위치할지(부모가 없으면 카메라의 초기 위치값)
+
+	Camera_transform transform;//카메라의변환행렬
+	//aspect은 camera.viewport에서 구함
+	bool is_on;
+	Camera_Type type;
+	Camera_pose pose;
+	Camera_projection projection;
+	Camera_viewport viewport;
 };
 
 class ModelStore {
@@ -340,39 +374,71 @@ public:
 
 };
 
-struct Camera_transform {
-	glm::vec3 translate{ 0.0f };
-	glm::vec3 rotation{ 0.0f };
-};
-struct Camera_pose {
-	glm::vec3 eye;
-	glm::vec3 at;
-	glm::vec3 up;
-};
-struct Camera_projection {
-	float fov;
-	float near;
-	float far;
-};
-struct Camera_viewport {
-	GLint x;            //출력시작값
-	GLint y;
-	GLsizei width;      //출력너비,폭
-	GLsizei height;
+
+class CameraStore {
+private:
+	std::unordered_map<Camera_Id, Camera> cameras_;
+	Camera_Id next_camera_id_ = 1;
+	std::optional<Camera_Id> active_camera_id_;
+
+public:
+	std::optional<Camera_Id> create_camera(Camera camera) {
+		const Camera_Id id = next_camera_id_++;
+
+		auto [it, inserted] =
+			cameras_.emplace(id, std::move(camera));
+
+		if (!inserted) {
+			return std::nullopt;
+		}
+
+		return id;
+	}
+
+	Camera* find_camera(Camera_Id id) {
+		auto it = cameras_.find(id);
+		if (it == cameras_.end()) {
+			return nullptr;
+		}
+
+		return &it->second;
+	}
+
+	const Camera* find_camera(Camera_Id id) const {
+		auto it = cameras_.find(id);
+		if (it == cameras_.end()) {
+			return nullptr;
+		}
+
+		return &it->second;
+	}
+
+	bool set_active_camera(Camera_Id id) {
+		if (cameras_.find(id) == cameras_.end()) {
+			return false;
+		}
+
+		active_camera_id_ = id;
+		return true;
+	}
+
+	Camera* get_active_camera() {
+		if (!active_camera_id_) {
+			return nullptr;
+		}
+
+		return find_camera(*active_camera_id_);
+	}
+
+	const Camera* get_active_camera() const {
+		if (!active_camera_id_) {
+			return nullptr;
+		}
+
+		return find_camera(*active_camera_id_);
+	}
 };
 
-struct Camera {
-	Model* parent;  //카메라가 위치할 부모모델
-	glm::vec3 pivot;//부모모델의 어디에 위치할지(부모가 없으면 카메라의 초기 위치값)
-
-	Camera_transform transform;//카메라의변환행렬
-	//aspect은 camera.viewport에서 구함
-	bool is_on;
-	Camera_Type type;
-	Camera_pose pose;
-	Camera_projection projection;
-	Camera_viewport viewport;
-};
 GLuint shaderProgramID = 0;
 GLuint VAO = 0, VBO_position = 0, EBO_index = 0;
 GLuint VAO_color = 1;
