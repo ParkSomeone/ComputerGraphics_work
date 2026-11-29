@@ -22,6 +22,8 @@
 #include <optional>//포인터의 NULL값(nullptr) 뿐만아니라 다른 변수의 NULL값도 가능하도록 하는 라이브러리
 #include<unordered_map>//모델을 id값 기반으로 검색할수 있는 라이브러리
 #include<limits>//변수값이 최대로 도달했는지 확인하기 위한 라이브러리
+#include<utility>//std::move 사용 하기위한 헤더
+#include <cstdint>//std::uint64_t들을 사용하기 위한 헤더
 
 
 #define MAX_LINE_LENGTH 512
@@ -81,6 +83,7 @@ struct Model {
 	Model_Member model_id = 0;
 	Model_Type model_type{};
 	Draw_Type draw_type{};
+	glm::vec3 color;
 
 	std::optional<Model_Member> parent_id;
 	std::vector<Model_Member> child_ids;
@@ -101,6 +104,7 @@ struct Model {
 struct ModelCreateInfo {
 	Model_Type model_type;
 	Draw_Type draw_type;
+	glm::vec3 color;
 	ModelCategory root_category; // 부모가 없을 때 새 그룹의 분류
 
 	glm::vec3 local_axis;
@@ -121,6 +125,32 @@ private:
 	Model_GroupId next_group_id_ = 1;
 	std::vector<Model_Ref>dirty_model_list;
 
+	bool load_model(const Base_models& bases, Model_Type m_type, Draw_Type d_type, Model& model) const {
+		for (const Base_model& base : bases.base_info) {
+			if (base.model_type == m_type) {
+				model.model_type = m_type;
+				model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list * sizeof(unsigned int));
+				model.draw_type = d_type;
+				model.ebo_size = base.model_ebo_size;
+				model.is_on = true;
+				return true;
+			}
+		}
+
+		std::cerr << "not found model_type" << std::endl;
+		return false;
+	}
+
+	void init_local_model(Model& model, const glm::vec3& local_axis,
+		const glm::vec3& world_axis, const glm::vec3& size) const {
+		const glm::vec3 local_pivot = -local_axis * size;
+
+		model.local_M = glm::mat4(1.0f);
+		model.local_M = glm::translate(model.local_M, local_pivot);
+		model.local_M = glm::scale(model.local_M, size);
+		model.world_pivot = glm::vec3(
+			model.local_M * glm::vec4(world_axis, 1.0f));
+	}
 	void init_world_model(Model& model, std::optional<Model_Member> parent_id, const glm::vec3& parent_anchor_pos) {
 		model.parent_id = parent_id;
 
@@ -159,7 +189,10 @@ private:
 		Model* model = find_model(ref);
 		if (model == nullptr) return;
 
-		model->world_M_dirty = true;
+		if(!model->world_M_dirty) {
+			model->world_M_dirty = true;
+			dirty_model_list.push_back(ref);
+		}
 		for (Model_Member child_id : model->child_ids) {
 			mark_subtree_dirty(Model_Ref{ ref.group_id, child_id });
 		}
@@ -207,6 +240,7 @@ public:
 
 		//모델 삽입
 		ModelGroup& group = groups_.at(group_id);	//key인 gruop_id에 위치한 value(그룹정보)을 복사한 임시그룹생성
+		model.color = info.color;
 		auto [model_it, inserted] = group.members.emplace(member_id, std::move(model));	//그룹에 id값과 모델 정보를 삽입 후 model_it에 저장후 inserted에 성공여부 저장
 		//emplace의 반환값은 std::pair로, 반복자, 삽입성공여부가 들어가있다.
 		if (!inserted) return std::nullopt;
@@ -239,7 +273,31 @@ public:
 		}
 		return &model_iter->second;
 	}
+	//모델 껏다켜는 함수
+	bool toggle_model_at_order(size_t target_index) {
+		std::vector<Model_GroupId> group_ids;
+		group_ids.reserve(groups_.size());
+		for (const auto& [group_id, group] : groups_) {
+			group_ids.push_back(group_id);
+		}
+		std::sort(group_ids.begin(), group_ids.end());
 
+		for (Model_GroupId group_id : group_ids) {
+			ModelGroup& group = groups_.at(group_id);
+			if (target_index >= group.creation_order.size()) {
+				target_index -= group.creation_order.size();
+				continue;
+			}
+
+			const Model_Member member_id = group.creation_order[target_index];
+			auto model_it = group.members.find(member_id);
+			if (model_it == group.members.end()) return false;
+			model_it->second.is_on = !model_it->second.is_on;
+			return true;
+		}
+		return false;
+	}
+	
 	void translate(Model_Ref ref, MoveMode transe_type, glm::vec3 moveVector) {
 		auto model = find_model(ref);
 		if (model == nullptr) {
@@ -300,12 +358,12 @@ public:
 		return pose;
 	}
 
-	glm::mat4 retrun_M(Model_Ref ref) {
+std::optional< glm::mat4 >retrun_M(Model_Ref ref) {
 		update_dirty_world_matrices(ref);
 		auto model = find_model(ref);
 		if (model == nullptr) {
 			std::cerr << "return_M, cannot found model_ref";
-			return;
+			return std::nullopt;
 		}
 
 		return model->world_M;
@@ -333,7 +391,24 @@ public:
 		}
 	}
 
+	Model_transform get_transe_info(const Model_Ref ref) {
+		auto model = find_model(ref);
+		return model->transform;
+	}
 
+	//모델 순회 함수
+	template <typename Function>
+	void for_each_model(Function&& function) const {
+		for (const auto& [group_id, group] : groups_) {
+			for (Model_Member member_id : group.creation_order) {
+				const auto model_it = group.members.find(member_id);
+				if (model_it != group.members.end()) {
+					function(Model_Ref{ group_id, member_id },
+						model_it->second);
+				}
+			}
+		}
+	}
 };
 
 
@@ -439,21 +514,6 @@ bool read_obj_file(const char* filename, Base_models& models, Model_Type type) {
 
 
 
-bool load_model(const Base_models& bases, const Model_Type m_type, const Draw_Type d_type, Model& model) {
-	for (const Base_model& base : bases.base_info) {
-		if (base.model_type == m_type) {
-			model.model_type = m_type;
-			model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list * sizeof(unsigned int));
-			model.draw_type = d_type;
-			model.ebo_size = base.model_ebo_size;
-			model.is_on = true;
-			return true;
-		}
-	}
-
-	std::cerr << "not found model_type" << std::endl;
-	return false;
-}
 //
 // M(self,world)=M(parent,world)* M(self,transe)*M(self,local)
 // 
@@ -464,15 +524,6 @@ bool load_model(const Base_models& bases, const Model_Type m_type, const Draw_Ty
 // R*S*T(-local_pivot)을 model.local_M에 저장
 //
 
-void init_local_model(Model& model, glm::vec3 local_axis, glm::vec3 world_axis, glm::vec3 size) {       //axis: 모델의 기준점을 0,0으로 위치하기 위한 변수 pos:모델의 월드좌표계에서 위치한 기준점
-	//M=T((−axis*size)+pos)⋅S(size) 월드좌표계초기화
-	glm::vec3 local_pivot = (-local_axis * size);     //local단계에서의 변환에 사용되는 기준점
-
-	glm::mat4 local_M(1.0f);                            //로컬좌표계 내에서 초기 변환
-	model.local_M = glm::translate(model.local_M, local_pivot);
-	model.local_M = glm::scale(model.local_M, size);
-	model.world_pivot = glm::vec3(model.local_M * glm::vec4(world_axis, 1.0f));		//변환전에 잡은 world_axis를 변환행렬에 맞춰 보정
-}
 glm::mat4 make_child_pose_in_parent(const Model& model) {//부모 모델에 맞춰 자식모델의 변환행렬 반환
 	//자식모델이 rotate하거나 scale할때 갱신
 	glm::mat4 pose(1.0f);
@@ -555,20 +606,19 @@ void InitBuffer(const Base_models& models) {
 	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), nullptr);
 	glEnableVertexAttribArray(0);
 
-	//    glGenVertexArrays(1, &VAO_color);
-	//    glBindBuffer(GL_ARRAY_BUFFER, VAO_color);
-	//    glBufferData(GL_ARRAY_BUFFER, sizeof(models.color_buffer), models.color_buffer.data(), GL_STATIC_DRAW);
 
 	glGenBuffers(1, &EBO_index);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO_index);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, models.ebo_buffer.size() * sizeof(unsigned int), models.ebo_buffer.data(), GL_STATIC_DRAW);
 }
 // PDF의 M, V, P 좌표계 변환을 합성해 셰이더에 전달하고 켜진 면만 그립니다.
-void drawScene(int width, int height, const ModelStore& models, const std::vector<Camera>cameras) {
+void drawScene(int width, int height, const ModelStore& models) {
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	glUseProgram(shaderProgramID);
 	// PDF 예제의 uniform 행렬 전달 방식(glUniformMatrix4fv)을 사용합니다.
 	const GLint transformLoc = glGetUniformLocation(shaderProgramID, "transform");
+	const GLint colorLoc = glGetUniformLocation(shaderProgramID, "modelColor");
+
 	glBindVertexArray(VAO);
 
 
@@ -585,58 +635,79 @@ void drawScene(int width, int height, const ModelStore& models, const std::vecto
 		   //투영변환
 	//       const glm::mat4 P = glm::perspective(glm::radians(camera.projection.fov), aspect, camera.projection.fov, camera.projection.fov);
 
-	for (const Model& model : models) {
+	models.for_each_model([&](Model_Ref ref, const Model& model) {
+		if (!model.is_on || model.ebo_size == 0) return;
+
 		const glm::mat4 transform = P * V * model.world_M;
 		glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(transform));
-		if (model.is_on && model.ebo_size > 0) {
-			if (model.draw_type == Draw_Type::Lines) { glDrawElements(GL_LINES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset); }
-			else if (model.draw_type == Draw_Type::Triangles) { glDrawElements(GL_TRIANGLES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset); }
+		glUniform3fv(colorLoc, 1, glm::value_ptr(model.color));
+		if (model.draw_type == Draw_Type::Lines) {
+			glDrawElements(GL_LINES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
 		}
-	}
-	//    }
+		else if (model.draw_type == Draw_Type::Triangles) {
+			glDrawElements(GL_TRIANGLES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
+		}
+		});
 }
 
-// 숫자키 1~6은 +X, -X, +Y, -Y, +Z, -Z 면을 각각 토글합니다.
+// 숫자키 1~6은 ModelStore의 생성 순서에 따라 해당 모델의 표시 상태를 토글합니다.
 void key_callback(GLFWwindow* window, int key, int, int action, int) {
 	if (action != GLFW_PRESS) return; // 키를 누르고 있는 동안 반복 전환되지 않도록 최초 누름만 처리합니다.
-	std::vector<Model>* models = static_cast<std::vector<Model>*>(glfwGetWindowUserPointer(window));
-	std::vector<Model>& model = *models;
-	if (model.size() < 1) { return; }
+
+	auto* model_store = static_cast<ModelStore*>(glfwGetWindowUserPointer(window));
+	if (model_store == nullptr) return;
+
+	Model_Ref ref{ 1,0 };
+	Model_Ref ref_r{ 1,3 };
+	Model_Ref ref_l{ 1,4 };
 	switch (key) {
 	case GLFW_KEY_ESCAPE:
 		glfwSetWindowShouldClose(window, GLFW_TRUE);
 		return;
 	case GLFW_KEY_1:
-		if (model.size() >= 1) { model[0].is_on = !model[0].is_on; }
-		break;
 	case GLFW_KEY_2:
-		if (model.size() >= 2) { model[1].is_on = !model[1].is_on; }
-		break;
 	case GLFW_KEY_3:
-		if (model.size() >= 3) { model[2].is_on = !model[2].is_on; }
-		break;
 	case GLFW_KEY_4:
-		if (model.size() >= 4) { model[3].is_on = !model[3].is_on; }
-		break;
 	case GLFW_KEY_5:
-		if (model.size() >= 5) { model[4].is_on = !model[4].is_on; }
-		break;
-	case GLFW_KEY_6:
-		if (model.size() >= 6) { model[5].is_on = !model[5].is_on; }
+	case GLFW_KEY_6: {
+		const size_t model_index = static_cast<size_t>(key - GLFW_KEY_1);
+		model_store->toggle_model_at_order(model_index);
+		return;
+	}
+	case GLFW_KEY_8:
+		model_store->rotate(ref, glm::vec3(0, -5, 0));
 		break;
 	case GLFW_KEY_9:
-//		if (model.size() >= 6) { model_resize(model[1], glm::vec3(3, 3, 3)); }
+		model_store->rotate(ref, glm::vec3(0, 5, 0));
+		break;
+	case GLFW_KEY_O:
+		model_store->rotate(ref_l, glm::vec3(5,0 , 0));
+		model_store->rotate(ref_r, glm::vec3(-5, 0, 0));
+		break;
+	case GLFW_KEY_P:
+		model_store->rotate(ref_l, glm::vec3(-1, 0, 0));
+		model_store->rotate(ref_r, glm::vec3(1, 0, 0));
 		break;
 	case GLFW_KEY_W:
+		model_store->move(ref, glm::bvec3(0,1,0), glm::vec3(0, 0, 0), 1.0f);
 		break;
+	case GLFW_KEY_A:
+		model_store->move(ref, glm::bvec3(0, 1, 0), glm::vec3(0, 90, 0), 1.0f);
+		break;
+	case GLFW_KEY_S:
+		model_store->move(ref, glm::bvec3(0, 1, 0), glm::vec3(0, 180, 0), 1.0f);
+		break;
+	case GLFW_KEY_D:
+		model_store->move(ref, glm::bvec3(0, 1, 0), glm::vec3(0, -90, 0), 1.0f);
+		return;
+	default:
+		return;
 	}
-	char temp_key = key;
-	std::cout << static_cast<char>(key) << std::endl;
 }
 
-bool make_model(const Base_models&, std::vector<Model>&);
+bool make_model(const Base_models&, ModelStore& model_store);
 //bool make_camera(std::vector<Camera>&);
-
+void animation_walk(ModelStore& modelstore, const double& time_offset, double& least);
 
 
 int main() {
@@ -670,7 +741,7 @@ int main() {
 		glClearColor(0.06f, 0.08f, 0.12f, 1.0f);
 		glfwSetFramebufferSizeCallback(window, [](GLFWwindow*, int w, int h) { glViewport(0, 0, w, h); });
 		glfwSetKeyCallback(window, key_callback);
-		glfwSetWindowUserPointer(window, &model_sotre);
+		glfwSetWindowUserPointer(window, &model_sotre);		//콜백함수에 추가할수 있도록
 		shaderProgramID = make_shaderProgram();
 		if (!read_obj_file("axis.txt", base, Model_Type::Axis)) return 1;
 		//        if (!read_obj_file("axis_color.txt", base,Cube)) return 1;
@@ -679,11 +750,16 @@ int main() {
 		InitBuffer(base);
 
 		make_model(base, model_sotre);
-
+		double walk_off = glfwGetTime();
+		double walk_least = walk_off;
 		while (!glfwWindowShouldClose(window)) {
 			int width = 0, height = 0;
 			glfwGetFramebufferSize(window, &width, &height);
-			drawScene(width, height, model_sotre, camera_list);
+
+			animation_walk(model_sotre, walk_off,walk_least);
+
+			model_sotre.update_dirty_world_matrices(std::nullopt);
+			drawScene(width, height, model_sotre);
 			glfwSwapBuffers(window);
 			glfwPollEvents();
 		}
@@ -704,50 +780,12 @@ int main() {
 	return 0;
 }
 
-bool make_model(const Base_models& bases, ModelStore& model) {
-	bool check;
-	ModelCreateInfo temp_model;
-
-	//몸통(정면은-z다)
-	temp_model.draw_type = Draw_Type::Triangles;
-	temp_model.model_type = Model_Type::Cube;
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), glm::vec3(2, 3, 1));
-	}
-	//왼팔
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(1, 1, 0), glm::vec3(1, 3, 1));
-	}
-	//오른팔
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(-1, 1, 0), glm::vec3(1, 3, 1));
-	}
-	//왼다리
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(0, 1, 0), glm::vec3(1, 3, 1));
-	}
-	//오른다리
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(0, 1, 0), glm::vec3(1, 3, 1));
-	}
-	//머리
-	if (load_model(bases, Model_Type::Cube, Draw_Type::Triangles, temp_model)) {
-		models.push_back(temp_model);
-		init_local_model(models.back(), glm::vec3(0, 0, 0), glm::vec3(0, -1, 0), glm::vec3(1, 1, 1));
-
-	}
-	return 0;
-}
 bool make_model(const Base_models& bases, ModelStore& model_store) {
-	const auto create_cube = [&](const ModelCategory category,const glm::vec3& world_axis, const glm::vec3& size, const glm::vec3& parent_anchor_pos, std::optional<Model_Ref> parent)		-> std::optional<Model_Ref> {
+	const auto create_cube = [&](const glm::vec3& color, const ModelCategory category,const glm::vec3& world_axis, const glm::vec3& size, const glm::vec3& parent_anchor_pos, std::optional<Model_Ref> parent)		-> std::optional<Model_Ref> {
 		ModelCreateInfo info{
 			Model_Type::Cube,			//고정값
 			Draw_Type::Triangles,		//고정값
+			color,						//모델의 색상
 			category,					//그룹의 카테고리
 			glm::vec3(0.0f),			// local_axis
 			world_axis,					//좌표계에서의 pivot
@@ -758,9 +796,23 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		return model_store.create_model(bases, info, parent);
 		};
 
+	const auto create_line = [&](const glm::vec3& color,const ModelCategory category, const glm::vec3& world_axis, const glm::vec3& size, const glm::vec3& parent_anchor_pos, std::optional<Model_Ref> parent)		-> std::optional<Model_Ref> {
+		ModelCreateInfo info{
+			Model_Type::Line,			//고정값
+			Draw_Type::Lines,			//고정값
+			color,						//모델의 색상
+			category,					//그룹의 카테고리
+			glm::vec3(0.0f),			// local_axis
+			world_axis,					//좌표계에서의 pivot
+			size,						//size변형
+			parent_anchor_pos			//부모의 로컬좌표계에서 어느 좌표에 붙을지
+		};
 
+		return model_store.create_model(bases, info, parent);
+		};
 	// 루트: 몸통
 	const auto body_ref = create_cube(
+		glm::vec3(1.0, 1.0, 0.0),
 		ModelCategory::player,
 		glm::vec3(0.0f, 0.0f, 0.0f),
 		glm::vec3(2.0f, 3.0f, 1.0f),
@@ -768,50 +820,91 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		std::nullopt);
 
 	if (!body_ref) return false;
-
 	// 자식: 왼팔, 오른팔
 	const auto left_arm_ref = create_cube(
+		glm::vec3(0.0, 1.0, 0.0),
 		ModelCategory::player,
-		glm::vec3(1.0f, 1.0f, 0.0f),
+		glm::vec3(0.5f, 0.5f, 0.0f),
 		glm::vec3(1.0f, 3.0f, 1.0f),
-		glm::vec3(-2.0f, 3.0f, 0.0f),
+		glm::vec3(-1.0f, 1.5f, 0.0f),
 		body_ref);
 	if (!left_arm_ref) return false;
 
 	const auto right_arm_ref = create_cube(
+		glm::vec3(0.0, 1.0, 0.0),
 		ModelCategory::player,
-		glm::vec3(-1.0f, 1.0f, 0.0f),
+		glm::vec3(-0.5f, 0.5f, 0.0f),
 		glm::vec3(1.0f, 3.0f, 1.0f),
-		glm::vec3(2.0f, 3.0f, 0.0f),
+		glm::vec3(1.0f, 1.5f, 0.0f),
 		body_ref);
 	if (!right_arm_ref) return false;
 
 	// 자식: 왼다리, 오른다리
 	const auto left_leg_ref = create_cube(
+		glm::vec3(0.0, 1.0, 0.0),
 		ModelCategory::player,
-		glm::vec3(0.0f, 1.0f, 0.0f),
+		glm::vec3(0.0f, 0.5f, 0.0f),
 		glm::vec3(1.0f, 3.0f, 1.0f),
-		glm::vec3(-1.0f, -3.0f, 0.0f),
+		glm::vec3(-0.5f, -1.5f, 0.0f),
 		body_ref);
 	if (!left_leg_ref) return false;
 
 	const auto right_leg_ref = create_cube(
+		glm::vec3(1.0, 0.0, 1.0),
 		ModelCategory::player,
-		glm::vec3(0.0f, 1.0f, 0.0f),
+		glm::vec3(0.0f, 0.5f, 0.0f),
 		glm::vec3(1.0f, 3.0f, 1.0f),
-		glm::vec3(1.0f, -3.0f, 0.0f),
+		glm::vec3(0.5f, -1.5f, 0.0f),
 		body_ref);
 	if (!right_leg_ref) return false;
 
 	// 자식: 머리
 	const auto head_ref = create_cube(
+		glm::vec3(1.0, 1.0, 1.0),
 		ModelCategory::player,
-		glm::vec3(0.0f, -1.0f, 0.0f),
+		glm::vec3(0.0f, -0.5f, 0.0f),
 		glm::vec3(1.0f, 1.0f, 1.0f),
-		glm::vec3(0.0f, 3.0f, 0.0f),
+		glm::vec3(0.0f, 1.5f, 0.0f),
 		body_ref);
 	if (!head_ref) return false;
 
+	const auto head_perspective_ref = create_line(
+		glm::vec3(0.0, 0.0, 1.0),
+		ModelCategory::player,
+		glm::vec3(0.0f, 0.0f, 0.0f),
+		glm::vec3(1.0f, 1.0f, 1.0f),
+		glm::vec3(0.0f, 0.0f, -0.5f),
+		head_ref);
 
+	model_store.rotate(*body_ref, glm::vec3(-30, 0, 0));
 	return true;
+}
+
+void animation(ModelStore& modelstore, const double& time_offset, double& least) {//
+	float deltatime = static_cast<float>(glfwGetTime() - time_offset);
+//	animation_walk(modelstore, deltatime);
+}
+
+void animation_walk(ModelStore& modelstore, const double& time_offset, double& least) {
+	Model_Ref ref_r{ 1,3 };	//다리1
+	Model_Ref ref_l{ 1,4 };	//다리 2
+	Model_Ref ref{ 1,0 };	//몸
+
+	double now = glfwGetTime();
+	float deltatime = static_cast<float>(now - time_offset);
+	float del= static_cast<float>(now - least);
+	constexpr float walk_angle_max = 30.0f;	//다리의 최대 각도
+	constexpr float walk_leg_speed = 2.0f;  //틱당 다리각도의 변하는 정도
+	const float target_angle = walk_angle_max * std::sin(walk_leg_speed * deltatime);	//시간당 위치해야 할 다리의 각도 계산
+	const float left_now = modelstore.get_transe_info(ref_l).rotation.x;
+	const float right_now = modelstore.get_transe_info(ref_r).rotation.x;
+	const glm::vec3 body_now = modelstore.get_transe_info(ref).translate;
+	modelstore.rotate(ref_l, glm::vec3(-target_angle - left_now, 0.0f, 0.0f));
+	modelstore.rotate(ref_r, glm::vec3(target_angle - right_now, 0.0f, 0.0f));
+	
+	modelstore.move(ref, glm::bvec3(1, 1, 1), glm::vec3(0, 0, 0), del);
+
+
+	least = now;
+	std::cout << target_angle<<", "<< left_now << ", " << deltatime << std::endl;
 }
