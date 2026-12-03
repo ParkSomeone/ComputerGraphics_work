@@ -141,15 +141,13 @@ private:
 		return false;
 	}
 
-	void init_local_model(Model& model, const glm::vec3& local_axis,
-		const glm::vec3& world_axis, const glm::vec3& size) const {
+	void init_local_model(Model& model, const glm::vec3& local_axis, const glm::vec3& world_axis, const glm::vec3& size) const {
 		const glm::vec3 local_pivot = -local_axis * size;
 
 		model.local_M = glm::mat4(1.0f);
 		model.local_M = glm::translate(model.local_M, local_pivot);
 		model.local_M = glm::scale(model.local_M, size);
-		model.world_pivot = glm::vec3(
-			model.local_M * glm::vec4(world_axis, 1.0f));
+		model.world_pivot = glm::vec3(model.local_M * glm::vec4(world_axis, 1.0f));
 	}
 	void init_world_model(Model& model, std::optional<Model_Member> parent_id, const glm::vec3& parent_anchor_pos) {
 		model.parent_id = parent_id;
@@ -708,7 +706,7 @@ void key_callback(GLFWwindow* window, int key, int, int action, int) {
 bool make_model(const Base_models&, ModelStore& model_store);
 //bool make_camera(std::vector<Camera>&);
 void animation_walk(ModelStore& modelstore, const double& time_offset, double& least);
-
+void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& least);
 
 int main() {
 	Base_models base;
@@ -756,7 +754,8 @@ int main() {
 			int width = 0, height = 0;
 			glfwGetFramebufferSize(window, &width, &height);
 
-			animation_walk(model_sotre, walk_off,walk_least);
+//			animation_walk(model_sotre, walk_off,walk_least);
+			aniamrion_size(model_sotre, walk_off, walk_least);
 
 			model_sotre.update_dirty_world_matrices(std::nullopt);
 			drawScene(width, height, model_sotre);
@@ -907,4 +906,19 @@ void animation_walk(ModelStore& modelstore, const double& time_offset, double& l
 
 	least = now;
 	std::cout << target_angle<<", "<< left_now << ", " << deltatime << std::endl;
+}
+
+void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& least) {
+	Model_Ref ref{ 1,0 };	//몸
+	double now = glfwGetTime();
+	float deltatime = static_cast<float>(now - time_offset);
+	float del = static_cast<float>(now - least);
+	constexpr float walk_angle_max = 3.0f;	//다리의 최대 각도
+	constexpr float walk_leg_speed = 2.0f;  //틱당 다리각도의 변하는 정도
+	const float target_angle = walk_angle_max * std::sin(walk_leg_speed * deltatime);	//시간당 위치해야 할 다리의 각도 계산
+	const glm::vec3 body_now = modelstore.get_transe_info(ref).scale;
+
+	glm::vec3 nowl(target_angle, target_angle, target_angle);
+	modelstore.resize(ref, nowl - body_now);
+
 }
