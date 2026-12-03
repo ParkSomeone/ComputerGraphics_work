@@ -26,15 +26,17 @@
 #include<utility>//std::move 사용 목적
 
 #define MAX_LINE_LENGTH 512
-using Model_Member_Id = std::uint64_t;
-using Model_Group_Id = std::uint32_t;
+using Model_GroupId = std::uint64_t;
+using Model_Member = std::uint32_t;
 using Camera_Id = std::uint64_t;
 
 enum class Draw_Type { Points, Triangles, Lines };
 enum class Model_Type { Axis, Cube };
-enum class Camera_Type { Ortho, Perspective };
 enum class MoveMode { Relative, Absolute };//model_set_world_position()에 사용됨 Relative:이동량, Absolute: 절대좌표
 enum class ModelCategory { player, object };//모델 그룹의 카테고리
+enum class Camera_Projection_Type { Ortho, Perspective };//직교투영, 원근투영
+enum class Camera_Attachment_Type { Eye, At };//모델이 eye기준인지 at기준인지
+
 
 // OBJ의 f 레코드: PDF 예제처럼 삼각형을 구성하는 세 정점 "인덱스"를 저장합니다.
 struct Tri {
@@ -63,7 +65,6 @@ struct Base_model {//base_models의 멤버로 추가할 예정
 	glm::vec3 min;
 	glm::vec3 max;
 };
-
 struct Base_models {
 	std::vector<Base_model> base_info;
 
@@ -71,8 +72,6 @@ struct Base_models {
 	std::vector<unsigned int> ebo_buffer;                //삼각형을 구성하는 세 정점 "인덱스"를 저장(veo인계 후 비우기)
 };
 
-using Model_GroupId = std::uint64_t;
-using Model_Member = std::uint32_t;
 
 //모델 레퍼런스
 struct Model_Ref {
@@ -120,11 +119,16 @@ struct ModelGroup {
 
 
 struct Camera_transform {
-	glm::vec3 translate{ 0.0f };
-	glm::vec3 rotation{ 0.0f };
+	glm::vec3 translate{ 0.0f };//attachment_type의 값에 적용함
+	glm::vec3 rotation{ 0.0f };//attachment_type가 아닌값에 적용함
+};
+struct Camera_Parent_Attachment {
+	Model_Ref parent_model_ref;	//카메라의 위치에 영향을 받을 부모모델
+	glm::vec3 pivot;		//부모모델의 좌표계에서 어디에 위치할지
+	glm::vec3 anchor_world;	//Camera_transform.translate에 더할 최종값
 };
 struct Camera_pose {
-	glm::vec3 eye;
+	glm::vec3 eye;	//부모가 있으면 world axis역할
 	glm::vec3 at;
 	glm::vec3 up;
 };
@@ -140,30 +144,70 @@ struct Camera_viewport {
 	GLsizei height;
 };
 struct Camera {
-	Model* parent;  //카메라가 위치할 부모모델
-	glm::vec3 pivot;//부모모델의 어디에 위치할지(부모가 없으면 카메라의 초기 위치값)
+	//aspect은 camera.viewport에서 구함
+	//Camera_pose는 parent_attachment_info와 look_distance를 통해 계산해서 받음
+	std::optional<Camera_Parent_Attachment>parent_attachment_info;//카메라의 부모 모델
+	float look_distance;//eye와 at의 거리
+	Camera_Attachment_Type attach_type;
+	Camera_Projection_Type projecion_type;
+	Camera_projection projection;
 
 	Camera_transform transform;//카메라의변환행렬
-	//aspect은 camera.viewport에서 구함
-	bool is_on;
-	Camera_Type type;
-	Camera_pose pose;
-	Camera_projection projection;
+};
+struct Camera_Create_Info{
+	Camera_Projection_Type projection_type{ Camera_Projection_Type::Perspective };
+	Camera_Attachment_Type attachment_type;
+	float look_distance{ 1.0f };//eye와 at의 거리
+
+	float fov{ 100.0f };
+	float near{ 0.0f };;
+	float far{ 100.0f };
+
+	//Camera_viewport정보는 Active_Camera_List에 저장
+};
+struct Active_Camera_List {
+	Model_GroupId camera_id;
 	Camera_viewport viewport;
 };
-
 class ModelStore {
 private:
 	std::unordered_map<Model_GroupId, ModelGroup> groups_;
 	Model_GroupId next_group_id_ = 1;
 	std::vector<Model_Ref>dirty_model_list;
 
+	bool load_model(const Base_models& bases, Model_Type m_type, Draw_Type d_type, Model& model) const {
+		for (const Base_model& base : bases.base_info) {
+			if (base.model_type == m_type) {
+				model.model_type = m_type;
+				model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list * sizeof(unsigned int));
+				model.draw_type = d_type;
+				model.ebo_size = base.model_ebo_size;
+				model.is_on = true;
+				return true;
+			}
+		}
+
+		std::cerr << "not found model_type" << std::endl;
+		return false;
+	}
+
+	void init_local_model(Model& model, const glm::vec3& local_axis,
+		const glm::vec3& world_axis, const glm::vec3& size) const {
+		const glm::vec3 local_pivot = -local_axis * size;
+
+		model.local_M = glm::mat4(1.0f);
+		model.local_M = glm::translate(model.local_M, local_pivot);
+		model.local_M = glm::scale(model.local_M, size);
+		model.world_pivot = glm::vec3(
+			model.local_M * glm::vec4(world_axis, 1.0f));
+	}
 	void init_world_model(Model& model, std::optional<Model_Member> parent_id, const glm::vec3& parent_anchor_pos) {
 		model.parent_id = parent_id;
 
 		// parent_anchor_pos와 child_pivot_in_parent는 부모 로컬 좌표계(루트면 월드 좌표계) 값이다.
 		const glm::mat4 pose = make_pose(model);
 		const glm::vec3 child_pivot_in_parent = glm::vec3(pose * glm::vec4(model.world_pivot, 1.0f));
+		//parent_anchor_pos:부모모델의 접점 child_pivot_in_parent:자식모델의 접점
 		model.pivot_offset = parent_anchor_pos - child_pivot_in_parent;
 		model.world_M_dirty = true;
 	}
@@ -185,9 +229,7 @@ private:
 			}
 			model->world_pose_M = parent->world_pose_M * child_pose_in_parent;
 		}
-		else {
-			model->world_pose_M = child_pose_in_parent;
-		}
+		else { model->world_pose_M = child_pose_in_parent; }
 
 		model->world_M = model->world_pose_M * model->local_M;
 		model->world_M_dirty = false;
@@ -278,7 +320,7 @@ public:
 		return &model_iter->second;
 	}
 
-	void model_set_translate(Model_Ref ref, MoveMode transe_type,glm::vec3 moveVector) {
+	void translate(Model_Ref ref, MoveMode transe_type,glm::vec3 moveVector) {
 		auto model = find_model(ref);
 		if (model == nullptr) {
 			std::cerr << "model_set_translate<<find_model() cannot found model";
@@ -374,215 +416,176 @@ public:
 
 };
 
-
+//카메라에 필요한 함수
+//mat4::M=p*v를 호출
+//eye는 가만히 있고, at이 이동하는 회전(Camera_Attachment_Type==eye)
+//at는 가만히 있고 eye가 이동하는 회전(Camera_Attachment_Type==at)
+// 
+// eye랑 at을 일종의 로컬좌표계에 위치한다고 생각하면Camera_Attachment_Type가0,0에 위치
+// parent.world_M*transe*localM
+// 
+// 부모의 위치를 eye로받는지 at으로 받는지는 Camera_Attachment_Type로 정한다
+// 
+// 외부에서 width와 height값을 입력받기
+// 
+//활성화할 카메라는 vector<Camera_Id> active로 저장한다.
+//Camera_viewport는 외부에서 변경 가능하다.
+//main에서 출력할 카메라의 설정 단계는 다음과같다.
+//카메라생성->Camera_viewport설정-> vector<Camera_Id>temp에 id추가-> active.swap(temp)->출력
+// Camera_projection는 출력할때만 필요한데Camera에서 빼고 따로 입력하는 방법은 없나?
+// projection은?
+//
 class CameraStore {
 private:
-	std::unordered_map<Camera_Id, Camera> cameras_;
-	Camera_Id next_camera_id_ = 1;
-	std::optional<Camera_Id> active_camera_id_;
-
-public:
-	std::optional<Camera_Id> create_camera(Camera camera) {
-		const Camera_Id id = next_camera_id_++;
-
-		auto [it, inserted] =
-			cameras_.emplace(id, std::move(camera));
-
-		if (!inserted) {
-			return std::nullopt;
+	std::unordered_map<Camera_Id, Camera> cameras_;		//카메라 리스트
+	Camera_Id next_camera_id_ = 0;						//카메라 넘버
+	std::optional<Camera_Id> active_camera_id_;			//활성화할 카메라 id값(vector로 넘길 예정)
+	std::vector<Active_Camera_List> active_list;
+	//출력시
+	bool attach_parent(Camera& camera,  ModelStore&model_store) {
+		if (camera.parent_attachment_info== std::nullopt) { return true; }
+		model_store.update_dirty_world_matrices(camera.parent_attachment_info->parent_model_ref);
+		Model* parent = model_store.find_model(camera.parent_attachment_info->parent_model_ref);
+		if (parent == nullptr) {
+			std::cerr << "create_camera, attach_parent not found parent model" << std::endl;
+			return false;
 		}
 
+		// 부모의 world_M을 이용해 부착 위치를 계산
+		glm::vec3 anchor_world = glm::vec3(parent->world_M * glm::vec4(camera.parent_attachment_info->pivot, 1.0f));
+		// anchor_world를 Eye 또는 Target 위치에 적용
+		return true;
+
+	}
+
+public:
+	std::optional<Camera_Id> create_camera(Camera_Create_Info info, std::optional< Camera_Parent_Attachment>attachment) {
+		Camera camera{};
+		const Camera_Id id = next_camera_id_++;
+
+		camera.attach_type = info.attachment_type;
+		camera.look_distance = info.look_distance;
+
+		camera.parent_attachment_info = attachment;	//부모의ref와 pivot위치가 설정됨
+		camera.projecion_type = info.projection_type;
+		camera.projection.fov = info.fov;
+		camera.projection.near = info.near;
+		camera.projection.far = info.far;
+
+		auto [it, inserted] = cameras_.emplace(id, std::move(camera));
+		if (!inserted) { return std::nullopt; }
 		return id;
+	}
+
+	void camera_move(Camera_Id id, glm::vec3 move_delta) {
+		Camera* camera = find_camera(id);
+		camera->transform.translate += move_delta;
+	}
+
+	void camera_rotate(Camera_Id id, glm::vec3 rotate) {
+		Camera* camera = find_camera(id);
+		switch (camera->attach_type) {
+		case Camera_Attachment_Type::Eye:
+
+		}
+	}
+	//Camera_Attachment_Type==at이면 유의미한 함수
+	void camera_distanse(Camera_Id id, float distanse_delta) {
+		Camera* camera = find_camera(id);
+		camera->look_distance += distanse_delta;
 	}
 
 	Camera* find_camera(Camera_Id id) {
 		auto it = cameras_.find(id);
-		if (it == cameras_.end()) {
-			return nullptr;
-		}
-
-		return &it->second;
-	}
-
-	const Camera* find_camera(Camera_Id id) const {
-		auto it = cameras_.find(id);
-		if (it == cameras_.end()) {
-			return nullptr;
-		}
-
+		if (it == cameras_.end()) { return nullptr; }
 		return &it->second;
 	}
 
 	bool set_active_camera(Camera_Id id) {
-		if (cameras_.find(id) == cameras_.end()) {
-			return false;
-		}
-
+		if (cameras_.find(id) == cameras_.end()) { return false; }
 		active_camera_id_ = id;
 		return true;
 	}
 
-	Camera* get_active_camera() {
-		if (!active_camera_id_) {
-			return nullptr;
-		}
-
-		return find_camera(*active_camera_id_);
+	const std::vector<Active_Camera_List>& get_active_camera() {
+		return active_list;
 	}
 
-	const Camera* get_active_camera() const {
-		if (!active_camera_id_) {
-			return nullptr;
+	std::optional<glm::mat4> make_V_pose(Camera& camera, ModelStore& model_store) {
+		// 카메라 로컬 회전
+		glm::mat4 camera_rotation(1.0f);
+		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+
+		//벡터거리를 1로 맞춰 look_distance를 할 수 있도록 정규화
+		const glm::vec3 direction_local = glm::normalize(glm::vec3(camera_rotation * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));			//0,0,-1을 정면으로 삼고 회전
+		const glm::vec3 up_local = glm::normalize(glm::vec3(camera_rotation * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f)));					//0,1,0을 정면으로 삼고 회전
+
+		// 부모가 없으면 translate를 월드 좌표의 부착점으로 취급한다.
+		glm::vec3 anchor_world = camera.transform.translate;		//attach_type이 위치할 좌표
+		glm::vec3 direction_world = direction_local;				//바라보는 방향(정규화처리)
+		glm::vec3 up_world = up_local;								//up
+
+		if (camera.parent_attachment_info.has_value()) {
+			const Camera_Parent_Attachment& attachment = *camera.parent_attachment_info;
+			model_store.update_dirty_world_matrices(attachment.parent_model_ref);
+			Model* parent = model_store.find_model(attachment.parent_model_ref);
+
+			if (parent == nullptr) {
+				return std::nullopt;
+			}
+
+			const glm::mat4& parent_world_M = parent->world_M;
+			const glm::mat3 parent_linear_M(parent_world_M);		//변환행렬에서 이동변환 제거
+
+			// 부착점은 부모 모델 로컬 좌표의 점으로 변환한다.
+			// translate는 attach_type 쪽 점에 적용하므로 pivot에 더한다.
+			const glm::vec3 anchor_local = attachment.pivot + camera.transform.translate;
+
+			anchor_world = glm::vec3(parent_world_M * glm::vec4(anchor_local, 1.0f));		//월드좌표계에서의 attch_type의 최종 위치
+
+			// 부모의 회전·크기를 방향에 반영한 뒤 정규화한다.
+			// 이후 look_distance를 곱하므로 월드 거리 자체는 유지된다.
+			direction_world = glm::normalize(parent_linear_M * direction_local);	//부모의 회전,크기변환과 local방향을 곱한 후 부모의 크기를 없애기 위해 정규화
+
+			up_world = parent_linear_M * up_local;
+
+			// 비균일 크기 변환으로 up이 시선 방향과 기울어지는 것을 보정한다.
+			up_world -= direction_world * glm::dot(up_world, direction_world);
+
+			const float up_length = glm::length(up_world);
+			if (up_length <= 1e-6f) {
+				return std::nullopt;
+			}
+
+			up_world /= up_length;
 		}
 
-		return find_camera(*active_camera_id_);
+		Camera_pose world{};
+
+		switch (camera.attach_type) {
+		case Camera_Attachment_Type::Eye:
+			world.eye = anchor_world;
+			world.at = world.eye + direction_world * camera.look_distance;
+			break;
+
+		case Camera_Attachment_Type::At:
+			world.at = anchor_world;
+			world.eye = world.at - direction_world * camera.look_distance;
+			break;
+
+		default:
+			return std::nullopt;
+		}
+
+		world.up = up_world;
+
+		return glm::lookAt(world.eye, world.at, world.up);
+	}
+
+
+	glm::mat4 make_camera_P(Camera_Id id, Camera_viewport info) {
+
 	}
 };
-
-GLuint shaderProgramID = 0;
-GLuint VAO = 0, VBO_position = 0, EBO_index = 0;
-GLuint VAO_color = 1;
-// fgets로 읽은 한 줄 끝의 개행 문자를 제거합니다(PDF 예제의 read_newline).
-void read_newline(char* str) {
-	if (char* pos = std::strchr(str, '\n')) *pos = '\0';
-	if (char* pos = std::strchr(str, '\r')) *pos = '\0';
-}
-
-// OBJ 면 토큰(예: 7//2, 7/1/2)에서 첫 번째 정점 번호만 읽습니다.
-// 이 프로젝트는 텍스처(vt)와 법선(vn)을 렌더링에 사용하지 않으므로 무시합니다.
-unsigned int read_position_index(const char* token) {
-	char* end = nullptr;
-	const unsigned long index = std::strtoul(token, &end, 10);
-	if (end == token || index == 0) throw std::runtime_error("OBJ 면 정점 번호가 잘못되었습니다.");
-	return static_cast<unsigned int>(index - 1); // OBJ 인덱스는 1부터 시작하므로 C 배열 인덱스로 변환합니다.
-}
-
-// PDF 예제처럼 1차 통과에서 v/f 개수를 센 뒤, 2차 통과에서 배열을 채웁니다.
-bool read_obj_file(const char* filename, Base_models& models, Model_Type type) {
-	// 실행 디렉터리가 달라도 프로젝트 폴더의 cube.obj를 찾습니다.
-	std::filesystem::path path(filename);
-	if (!std::filesystem::exists(path)) {
-		const auto besideSource = std::filesystem::path(__FILE__).parent_path() / filename;
-		if (std::filesystem::exists(besideSource)) path = besideSource;
-	}
-	FILE* file = nullptr;
-	if (fopen_s(&file, path.string().c_str(), "r") != 0 || file == nullptr) {
-		std::cerr << "OBJ 파일 열기 실패: " << path.string() << '\n';
-		return false;
-	}
-
-	Base_model base;
-	size_t befor_ebo_size = models.ebo_buffer.size();
-	size_t vector_offset = models.vbo_buffer.size();
-	glm::vec3 min_pos(0.0f);
-	glm::vec3 max_pos(0.0f);
-
-	char line[MAX_LINE_LENGTH];
-	//(추가)line[0]이 g면 현재 face_count를 face_offset_list에 append
-	while (std::fgets(line, sizeof(line), file)) {
-		read_newline(line);
-		if (line[0] == 'v' && line[1] == ' ') {
-			glm::vec3 vtemp;
-			if (sscanf_s(line + 2, "%f %f %f",
-				&vtemp.x, &vtemp.y, &vtemp.z) == 3) {      //입력받은값이 3개가 맞으면
-				models.vbo_buffer.push_back(vtemp);        //vtemp의 값을 추가
-				min_pos.x = (vtemp.x < min_pos.x) ? vtemp.x : min_pos.x;
-				max_pos.x = (vtemp.x > max_pos.x) ? vtemp.x : max_pos.x;
-				min_pos.y = (vtemp.y < min_pos.y) ? vtemp.y : min_pos.y;
-				max_pos.y = (vtemp.y > max_pos.y) ? vtemp.y : max_pos.y;
-				min_pos.z = (vtemp.z < min_pos.z) ? vtemp.z : min_pos.z;
-				max_pos.z = (vtemp.z > max_pos.z) ? vtemp.z : max_pos.z;
-			}
-		}
-
-
-		else if (line[0] == 'f' && line[1] == ' ') {
-			char t1[64] = {}, t2[64] = {}, t3[64] = {};
-			if (sscanf_s(line + 2, "%63s %63s %63s",
-				t1, static_cast<unsigned>(_countof(t1)),
-				t2, static_cast<unsigned>(_countof(t2)),
-				t3, static_cast<unsigned>(_countof(t3))) == 3) {
-				models.ebo_buffer.push_back(read_position_index(t1) + vector_offset);
-				models.ebo_buffer.push_back(read_position_index(t2) + vector_offset);
-				models.ebo_buffer.push_back(read_position_index(t3) + vector_offset);
-			}
-		}
-		else if (line[0] == 'l' && line[1] == ' ') {
-			char t1[64] = {}, t2[64] = {};
-			if (sscanf_s(line + 2, "%63s %63s",
-				t1, static_cast<unsigned>(_countof(t1)),
-				t2, static_cast<unsigned>(_countof(t2))) == 2) {
-				models.ebo_buffer.push_back(read_position_index(t1) + vector_offset);
-				models.ebo_buffer.push_back(read_position_index(t2) + vector_offset);
-			}
-		}
-		// vt/vn/재질/그룹 데이터는 이 큐브 위치 출력에 불필요해 세지 않습니다.
-
-	}
-
-	if (models.vbo_buffer.size() == vector_offset || models.ebo_buffer.size() == befor_ebo_size) {
-		std::fclose(file);
-		std::cerr << "OBJ에 정점 또는 면이 없습니다.\n";
-		return false;
-	}
-
-	base.model_offset_list = befor_ebo_size;              //base model의 ebo offset
-	base.model_ebo_size = models.ebo_buffer.size() - befor_ebo_size;
-	base.max = max_pos;
-	base.min = min_pos;
-	base.model_type = type;
-
-	models.base_info.push_back(base);
-
-	return true;
-}
-
-bool set_camera_eye(Model* parent) {
-	return 1;
-}
-bool init_camera_pose(Camera camera, const glm::vec3 eye, const glm::vec3 at, const glm::vec3 up) {
-	camera.pose.eye = eye;
-	camera.pose.at = at;
-	camera.pose.up = up;
-	return 1;
-}
-bool init_camera_projection(Camera camera, const float fov, const float near, const float far) {
-	camera.projection.fov = fov;
-	camera.projection.near = near;
-	camera.projection.far = far;
-	return 1;
-}
-bool init_camera_viewport(Camera camera, const GLint x, const GLint y, const GLsizei width, const GLsizei height) {
-	camera.viewport.x = x;
-	camera.viewport.y = y;
-	camera.viewport.width = width;
-	camera.viewport.height = height;
-	return 1;
-}
-
-
-bool load_model(const Base_models& bases, const Model_Type m_type, const Draw_Type d_type, Model& model) {
-	for (const Base_model& base : bases.base_info) {
-		if (base.model_type == m_type) {
-			model.model_type = m_type;
-			model.ebo_offset = reinterpret_cast<const void*>(base.model_offset_list * sizeof(unsigned int));
-			model.draw_type = d_type;
-			model.ebo_size = base.model_ebo_size;
-			model.is_on = true;
-			return true;
-		}
-	}
-
-	std::cerr << "not found model_type" << std::endl;
-	return false;
-}
-
-void init_local_model(Model& model, glm::vec3 local_axis, glm::vec3 world_axis, glm::vec3 size) {       //axis: 모델의 기준점을 0,0으로 위치하기 위한 변수 pos:모델의 월드좌표계에서 위치한 기준점
-	//M=T((−axis*size)+pos)⋅S(size) 월드좌표계초기화
-	glm::vec3 local_pivot = (-local_axis * size);     //local단계에서의 변환에 사용되는 기준점
-
-	glm::mat4 local_M(1.0f);                            //로컬좌표계 내에서 초기 변환
-	model.local_M = glm::translate(model.local_M, local_pivot);
-	model.local_M = glm::scale(model.local_M, size);
-	model.world_pivot = glm::vec3(model.local_M * glm::vec4(world_axis, 1.0f));		//변환전에 잡은 world_axis를 변환행렬에 맞춰 보정
-}

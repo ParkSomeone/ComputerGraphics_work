@@ -20,7 +20,7 @@ using Model_Member_Id = std::uint64_t;
 using Model_Group_Id = std::uint32_t;
 enum class Draw_Type { Points, Triangles, Lines };
 enum class Model_Type { Axis, Cube };
-enum class Camera_Type { Ortho, Perspective };
+enum class Camera_Projection_Type { Ortho, Perspective };
 enum class MoveMode { Relative, Absolute };//model_set_world_position()에 사용됨 Relative:이동량, Absolute: 절대좌표
 enum class ModelCategory { player, object };//모델 그룹의 카테고리
 
