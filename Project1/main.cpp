@@ -38,6 +38,11 @@ enum class ModelCategory { player, object };//모델 그룹의 카테고리
 enum class Camera_Projection_Type { Ortho, Perspective };//직교투영, 원근투영
 enum class Camera_Attachment_Type { Eye, At };//모델이 eye기준인지 at기준인지
 
+struct Window_size {
+	int width, height;
+};
+
+
 // OBJ의 f 레코드: PDF 예제처럼 삼각형을 구성하는 세 정점 "인덱스"를 저장합니다.
 struct Tri {
 	unsigned int v1, v2, v3;
@@ -393,8 +398,8 @@ std::optional< glm::mat4 >retrun_M(Model_Ref ref) {
 		}
 
 
-		std::vector<Model_Ref>pending;
-		pending.swap(dirty_model_list);
+		std::vector<Model_Ref>pending;		//빈 vector생성
+		pending.swap(dirty_model_list);		//dirty_model_list를 비우기
 		for (const Model_Ref& ref : pending) {
 			update_dirty_world_matrices(ref);
 		}
@@ -713,13 +718,19 @@ void key_callback(GLFWwindow* window, int key, int, int action, int) {
 		return;
 	}
 }
-
+void framebuffer_size_callback(GLFWwindow* window, int w, int h) {
+	auto* win_size = static_cast<Window_size*>(glfwGetWindowUserPointer(window));
+	win_size->width = w;
+	win_size->height = h;
+	glViewport(0, 0, win_size->width, win_size->height);
+}
 bool make_model(const Base_models&, ModelStore& model_store);
 //bool make_camera(std::vector<Camera>&);
 void animation_walk(ModelStore& modelstore, const double& time_offset, double& least);
 void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& least);
 
 int main() {
+	Window_size win_size{ 800,600 };
 	Base_models base;
 	ModelStore model_sotre;
 	if (!glfwInit()) {
@@ -729,7 +740,7 @@ int main() {
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
 	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-	GLFWwindow* window = glfwCreateWindow(800, 600, "cube.obj", nullptr, nullptr);
+	GLFWwindow* window = glfwCreateWindow(win_size.width, win_size.height, "cube.obj", nullptr, nullptr);
 	if (!window) {
 		glfwTerminate();
 		std::cerr << "OpenGL 창 생성 실패\n";
@@ -748,9 +759,10 @@ int main() {
 	try {
 		glEnable(GL_DEPTH_TEST); // PDF 설명의 깊이 검사: 가까운 면이 뒤쪽 면보다 앞에 보이게 합니다.
 		glClearColor(0.06f, 0.08f, 0.12f, 1.0f);
-		glfwSetFramebufferSizeCallback(window, [](GLFWwindow*, int w, int h) { glViewport(0, 0, w, h); });
+		glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
 		glfwSetKeyCallback(window, key_callback);
 		glfwSetWindowUserPointer(window, &model_sotre);		//콜백함수에 추가할수 있도록
+		glfwSetWindowUserPointer(window, &win_size);
 		shaderProgramID = make_shaderProgram();
 		if (!read_obj_file("axis.txt", base, Model_Type::Axis)) return 1;
 		//        if (!read_obj_file("axis_color.txt", base,Cube)) return 1;
