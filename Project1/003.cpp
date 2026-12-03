@@ -139,8 +139,8 @@ struct Camera_projection {
 	float far;
 };
 struct Camera_viewport {
-	GLint x;            //출력시작값
-	GLint y;
+	GLint x;            //출력시작값	whith랑 곱할 값
+	GLint y;			//
 	GLsizei width;      //출력너비,폭
 	GLsizei height;
 };
@@ -166,7 +166,7 @@ struct Camera_Create_Info{
 
 	//Camera_viewport정보는 Active_Camera_List에 저장
 };
-struct Active_Camera_List {
+struct Active_Camera_Info {
 	Model_GroupId camera_id;
 	Camera_viewport viewport;
 };
@@ -449,24 +449,7 @@ class CameraStore {
 private:
 	std::unordered_map<Camera_Id, Camera> cameras_;		//카메라 리스트
 	Camera_Id next_camera_id_ = 0;						//카메라 넘버
-	std::optional<Camera_Id> active_camera_id_;			//활성화할 카메라 id값(vector로 넘길 예정)
-	std::vector<Active_Camera_List> active_list;
-	//출력시
-	bool attach_parent(Camera& camera,  ModelStore&model_store) {
-		if (camera.parent_attachment_info== std::nullopt) { return true; }
-		model_store.update_dirty_world_matrices(camera.parent_attachment_info->parent_model_ref);
-		Model* parent = model_store.find_model(camera.parent_attachment_info->parent_model_ref);
-		if (parent == nullptr) {
-			std::cerr << "create_camera, attach_parent not found parent model" << std::endl;
-			return false;
-		}
-
-		// 부모의 world_M을 이용해 부착 위치를 계산
-		glm::vec3 anchor_world = glm::vec3(parent->world_M * glm::vec4(camera.parent_attachment_info->pivot, 1.0f));
-		// anchor_world를 Eye 또는 Target 위치에 적용
-		return true;
-
-	}
+	std::vector<Active_Camera_Info> active_list;		//활성화할 카메라 id값(vector로 넘길 예정)
 
 public:
 	std::optional<Camera_Id> create_camera(Camera_Create_Info info, std::optional< Camera_Parent_Attachment>attachment) {
@@ -511,67 +494,42 @@ public:
 		return &it->second;
 	}
 
-	bool set_active_camera(Camera_Id id) {
-		if (cameras_.find(id) == cameras_.end()) { return false; }
-		active_camera_id_ = id;
-		return true;
-	}
-
-	const std::vector<Active_Camera_List>& get_active_camera() {
-		return active_list;
-	}
+	//V값만 여기서 처리하고 aspect와 p값은 draw_sence에서 처리할까?
 
 	std::optional<glm::mat4> make_V_pose(Camera& camera, ModelStore& model_store) {
 		// 카메라 로컬 회전
-		glm::mat4 camera_rotation(1.0f);
-		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-		camera_rotation = glm::rotate(camera_rotation, glm::radians(camera.transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+		glm::quat camera_local_R{ 1.0f, 0.0f, 0.0f, 0.0f };
+		camera_local_R = glm::normalize(
+			glm::angleAxis(glm::radians(camera.transform.rotation.x), glm::vec3(1, 0, 0)) *
+			glm::angleAxis(glm::radians(camera.transform.rotation.y), glm::vec3(0, 1, 0)) *
+			glm::angleAxis(glm::radians(camera.transform.rotation.z), glm::vec3(0, 0, 1)
+			));
 
 		//벡터거리를 1로 맞춰 look_distance를 할 수 있도록 정규화
-		const glm::vec3 direction_local = glm::normalize(glm::vec3(camera_rotation * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));			//0,0,-1을 정면으로 삼고 회전
-		const glm::vec3 up_local = glm::normalize(glm::vec3(camera_rotation * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f)));					//0,1,0을 정면으로 삼고 회전
 
-		// 부모가 없으면 translate를 월드 좌표의 부착점으로 취급한다.
+
 		glm::vec3 anchor_world = camera.transform.translate;		//attach_type이 위치할 좌표
-		glm::vec3 direction_world = direction_local;				//바라보는 방향(정규화처리)
-		glm::vec3 up_world = up_local;								//up
+		glm::quat camera_world_R = camera_local_R;					//바라보는 방향(정규화처리)
 
 		if (camera.parent_attachment_info.has_value()) {
 			const Camera_Parent_Attachment& attachment = *camera.parent_attachment_info;
 			model_store.update_dirty_world_matrices(attachment.parent_model_ref);
 			Model* parent = model_store.find_model(attachment.parent_model_ref);
 
-			if (parent == nullptr) {
-				return std::nullopt;
+			if (parent == nullptr) { 
+				std::cerr << "make_V_pose, no parent" << std::endl;
+				return std::nullopt; 
 			}
 
-			const glm::mat4& parent_world_M = parent->world_M;
-			const glm::mat3 parent_linear_M(parent_world_M);		//변환행렬에서 이동변환 제거
+			const glm::vec3 anchor_local = attachment.pivot + camera.transform.translate;	// pivot과 translate는 부모 로컬 좌표의 위치로 취급한다.
+			anchor_world = glm::vec3(parent->world_M * glm::vec4(anchor_local, 1.0f));		// 부착 위치에는 부모의 이동·회전·크기를 모두 적용한다.
+			camera_world_R = glm::normalize(parent->world_R * camera_local_R);				// 카메라 방향에는 부모의 크기를 제외한 월드 회전을 적용한다.
 
-			// 부착점은 부모 모델 로컬 좌표의 점으로 변환한다.
-			// translate는 attach_type 쪽 점에 적용하므로 pivot에 더한다.
-			const glm::vec3 anchor_local = attachment.pivot + camera.transform.translate;
 
-			anchor_world = glm::vec3(parent_world_M * glm::vec4(anchor_local, 1.0f));		//월드좌표계에서의 attch_type의 최종 위치
-
-			// 부모의 회전·크기를 방향에 반영한 뒤 정규화한다.
-			// 이후 look_distance를 곱하므로 월드 거리 자체는 유지된다.
-			direction_world = glm::normalize(parent_linear_M * direction_local);	//부모의 회전,크기변환과 local방향을 곱한 후 부모의 크기를 없애기 위해 정규화
-
-			up_world = parent_linear_M * up_local;
-
-			// 비균일 크기 변환으로 up이 시선 방향과 기울어지는 것을 보정한다.
-			up_world -= direction_world * glm::dot(up_world, direction_world);
-
-			const float up_length = glm::length(up_world);ㅈㄹㅈㄹㄹㄷㅈ
-			if (up_length <= 1e-6f) {
-				return std::nullopt;
-			}
-			
-			up_world /= up_length;
 		}
 
+		const glm::vec3 direction_world = glm::normalize(camera_world_R * glm::vec3(0.0f, 0.0f, -1.0f));
+		const glm::vec3 up_world = glm::normalize(camera_world_R * glm::vec3(0.0f, 1.0f, 0.0f));
 		Camera_pose world{};
 
 		switch (camera.attach_type) {
@@ -586,6 +544,7 @@ public:
 			break;
 
 		default:
+			std::cerr << "make_V_pose, worng Camera_Attachment_Type" << std::endl;
 			return std::nullopt;
 		}
 
@@ -594,8 +553,11 @@ public:
 		return glm::lookAt(world.eye, world.at, world.up);
 	}
 
-
-	glm::mat4 make_camera_P(Camera_Id id, Camera_viewport info) {
-
+	const std::vector<Active_Camera_Info>& get_active_camera_list() {//
+		return active_list;
 	}
+
+
+
+
 };
