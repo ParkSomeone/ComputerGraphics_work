@@ -94,6 +94,7 @@ struct Model {
 
 	glm::mat4 local_M{ 1.0f };
 	glm::mat4 world_M{ 1.0f };
+	glm::quat world_R{ 1.0,0.0f,0.0f,0.0f };	//size값과 별개의 world좌표계에서의 회전값 저장용(카메라에 적용할것)
 	glm::mat4 world_pose_M{ 1.0f }; // 계층에 전달하는 변환: transform은 포함하고 local_M 형상 크기는 제외
 	size_t ebo_size = 0;
 	const void* ebo_offset = nullptr;
@@ -153,7 +154,8 @@ private:
 		model.parent_id = parent_id;
 
 		// parent_anchor_pos와 child_pivot_in_parent는 부모 로컬 좌표계(루트면 월드 좌표계) 값이다.
-		const glm::mat4 pose = make_pose(model);
+		glm::quat local_R{ 1.0f, 0.0f, 0.0f, 0.0f };
+		const glm::mat4 pose = make_pose(model, local_R);
 		const glm::vec3 child_pivot_in_parent = glm::vec3(pose * glm::vec4(model.world_pivot, 1.0f));
 		//parent_anchor_pos:부모모델의 접점 child_pivot_in_parent:자식모델의 접점
 		model.pivot_offset = parent_anchor_pos - child_pivot_in_parent;
@@ -163,8 +165,8 @@ private:
 	void set_world_M(Model_Ref ref) {//AI생성
 		Model* model = find_model(ref);
 		if (model == nullptr) return;
-
-		const glm::mat4 pose = make_pose(*model);
+		glm::quat local_R{ 1.0f, 0.0f, 0.0f, 0.0f };
+		const glm::mat4 pose = make_pose(*model, local_R);
 		const glm::mat4 offset_M = glm::translate(glm::mat4(1.0f), model->pivot_offset);
 		const glm::mat4 child_pose_in_parent = offset_M * pose;
 
@@ -176,8 +178,12 @@ private:
 				return;
 			}
 			model->world_pose_M = parent->world_pose_M * child_pose_in_parent;
+			model->world_R = glm::normalize(parent->world_R * local_R);
 		}
-		else { model->world_pose_M = child_pose_in_parent; }
+		else {
+			model->world_pose_M = child_pose_in_parent;
+			model->world_R = local_R;		//make_pose에서 이미 정규화 마침
+		}
 
 		model->world_M = model->world_pose_M * model->local_M;
 		model->world_M_dirty = false;
@@ -339,16 +345,21 @@ public:
 		mark_subtree_dirty(ref);
 	}
 
-	glm::mat4 make_pose(Model& model) {
+	glm::mat4 make_pose(Model& model, glm::quat& local_R) {
 		glm::mat4 pose(1.0f);
+
+		local_R = (
+			glm::angleAxis(glm::radians(model.transform.rotation.x), glm::vec3(1, 0, 0)) *
+			glm::angleAxis(glm::radians(model.transform.rotation.y), glm::vec3(0, 1, 0)) *
+			glm::angleAxis(glm::radians(model.transform.rotation.z), glm::vec3(0, 0, 1))
+			);	//transeform.rotation을 quat값으로 변환
+		local_R = glm::normalize(local_R);//안해도되긴한다는데 혹시모르니까 정규화
 
 		// 이 이동값은 부모 로컬 좌표계의 이동으로 해석합니다.
 		pose = glm::translate(pose, model.transform.translate);
 		pose = glm::translate(pose, model.world_pivot);
 
-		pose = glm::rotate(pose, glm::radians(model.transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-		pose = glm::rotate(pose, glm::radians(model.transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-		pose = glm::rotate(pose, glm::radians(model.transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+		pose = pose * glm::mat4_cast(local_R);
 
 		pose = glm::scale(pose, model.transform.scale);
 		pose = glm::translate(pose, -model.world_pivot);
