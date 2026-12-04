@@ -171,6 +171,7 @@
     <Text Include="axis_color.txt" />
     <Text Include="cube_color.txt" />
     <Text Include="line.txt" />
+    <Text Include="plane.txt" />
   </ItemGroup>
   <ItemGroup>
     <Object Include="cube.obj">

@@ -42,6 +42,11 @@ struct Window_size {
 	int width, height;
 };
 
+struct Mouse_Pos
+{
+	double mx;
+	double my;
+};
 
 // OBJ의 f 레코드: PDF 예제처럼 삼각형을 구성하는 세 정점 "인덱스"를 저장합니다.
 struct Tri {
@@ -82,6 +87,57 @@ struct Base_models {
 struct Model_Ref {
 	Model_GroupId group_id;
 	Model_Member model_id;
+};
+struct Camera_transform {
+	glm::vec3 translate{ 0.0f };//attachment_type의 값에 적용함
+	glm::vec3 rotation{ 0.0f };//attachment_type가 아닌값에 적용함
+};
+struct Camera_Parent_Attachment {
+	Model_Ref parent_model_ref;	//카메라의 위치에 영향을 받을 부모모델
+	glm::vec3 pivot;		//부모모델의 좌표계에서 어디에 위치할지
+	glm::vec3 anchor_world;	//Camera_transform.translate에 더할 최종값
+};
+struct Camera_pose {
+	glm::vec3 eye;	//부모가 있으면 world axis역할
+	glm::vec3 at;
+	glm::vec3 up;
+};
+struct Camera_projection {
+	float fov;
+	float near;
+	float far;
+};
+struct Camera_viewport {
+	float x;            //출력시작값	whith랑 곱할 값
+	float y;			//
+	float width;      //출력너비,폭
+	float height;
+};
+struct Camera {
+	//aspect은 camera.viewport에서 구함
+	//Camera_pose는 parent_attachment_info와 look_distance를 통해 계산해서 받음
+	std::optional<Camera_Parent_Attachment>parent_attachment_info;//카메라의 부모 모델
+	float look_distance;//eye와 at의 거리
+	Camera_Attachment_Type attach_type;
+	Camera_Projection_Type projecion_type;
+	Camera_projection projection;
+
+	Camera_transform transform;//카메라의변환행렬
+};
+struct Camera_Create_Info {
+	Camera_Projection_Type projection_type{ Camera_Projection_Type::Perspective };
+	Camera_Attachment_Type attachment_type;
+	float look_distance{ 1.0f };//eye와 at의 거리
+
+	float fov{ 100.0f };
+	float near{ 0.0f };;
+	float far{ 100.0f };
+
+	//Camera_viewport정보는 Active_Camera_List에 저장
+};
+struct Active_Camera_Info {
+	Model_GroupId camera_id;
+	Camera_viewport viewport;
 };
 
 struct Model {
@@ -425,7 +481,145 @@ std::optional< glm::mat4 >retrun_M(Model_Ref ref) {
 	}
 };
 
+class CameraStore {
+private:
+	std::unordered_map<Camera_Id, Camera> cameras_;		//카메라 리스트
+	Camera_Id next_camera_id_ = 0;						//카메라 넘버
+	std::vector<Active_Camera_Info> active_list;		//활성화할 카메라 id값(vector로 넘길 예정)
 
+public:
+	std::optional<Camera_Id> create_camera(Camera_Create_Info info, std::optional< Camera_Parent_Attachment>attachment) {
+		Camera camera{};
+		const Camera_Id id = next_camera_id_++;
+
+		camera.attach_type = info.attachment_type;
+		camera.look_distance = info.look_distance;
+
+		camera.parent_attachment_info = attachment;	//부모의ref와 pivot위치가 설정됨
+		camera.projecion_type = info.projection_type;
+		camera.projection.fov = info.fov;
+		camera.projection.near = info.near;
+		camera.projection.far = info.far;
+
+		auto [it, inserted] = cameras_.emplace(id, std::move(camera));
+		if (!inserted) { return std::nullopt; }
+		return id;
+	}
+
+	void camera_move(Camera_Id id, glm::vec3 move_delta) {
+		Camera* camera = find_camera(id);
+		camera->transform.translate += move_delta;
+	}
+
+	void camera_rotate(Camera_Id id, glm::vec3 rotate) {
+		Camera* camera = find_camera(id);
+		camera->transform.rotation += rotate;
+
+	}
+	//Camera_Attachment_Type==at이면 유의미한 함수
+	void camera_distanse(Camera_Id id, float distanse_delta) {
+		Camera* camera = find_camera(id);
+		camera->look_distance += distanse_delta;
+	}
+
+	Camera* find_camera(Camera_Id id) {
+		auto it = cameras_.find(id);
+		if (it == cameras_.end()) { return nullptr; }
+		return &it->second;
+	}
+
+	bool add_active(Camera_Id& id, Camera_viewport view_port) {
+		Active_Camera_Info info{ id, view_port.x, view_port.y, view_port.width,view_port.height };
+		active_list.push_back(info);
+		return true;
+	}
+
+	void remove_active(Camera_Id& id) {
+		for (auto it = active_list.begin(); it != active_list.end();) {
+			if (it->camera_id == id) {
+				it = active_list.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+	}
+
+	Camera_transform get_transform_info(Camera_Id id) {
+		Camera* camera = find_camera(id);
+		return camera->transform;
+	}
+
+	std::optional<glm::mat4> make_VP_pose(const Active_Camera_Info& active, ModelStore& model_store,Window_size win_size) {
+		Camera *camera = find_camera(active.camera_id);
+		// 카메라 로컬 회전
+		glm::quat camera_local_R{ 1.0f, 0.0f, 0.0f, 0.0f };
+		camera_local_R = glm::normalize(
+			glm::angleAxis(glm::radians(camera->transform.rotation.x), glm::vec3(1, 0, 0)) *
+			glm::angleAxis(glm::radians(camera->transform.rotation.y), glm::vec3(0, 1, 0)) *
+			glm::angleAxis(glm::radians(camera->transform.rotation.z), glm::vec3(0, 0, 1)
+			));
+
+		//벡터거리를 1로 맞춰 look_distance를 할 수 있도록 정규화
+
+
+		glm::vec3 anchor_world = camera->transform.translate;		//attach_type이 위치할 좌표
+		glm::quat camera_world_R = camera_local_R;					//바라보는 방향(정규화처리)
+
+		if (camera->parent_attachment_info.has_value()) {
+			const Camera_Parent_Attachment& attachment = *camera->parent_attachment_info;
+			model_store.update_dirty_world_matrices(attachment.parent_model_ref);
+			Model* parent = model_store.find_model(attachment.parent_model_ref);
+
+			if (parent == nullptr) {
+				std::cerr << "make_V_pose, no parent" << std::endl;
+				return std::nullopt;
+			}
+
+			const glm::vec3 anchor_local = attachment.pivot + camera->transform.translate;	// pivot과 translate는 부모 로컬 좌표의 위치로 취급한다.
+			anchor_world = glm::vec3(parent->world_M * glm::vec4(anchor_local, 1.0f));		// 부착 위치에는 부모의 이동·회전·크기를 모두 적용한다.
+			camera_world_R = glm::normalize(parent->world_R * camera_local_R);				// 카메라 방향에는 부모의 크기를 제외한 월드 회전을 적용한다.
+
+
+		}
+
+		const glm::vec3 direction_world = glm::normalize(camera_world_R * glm::vec3(0.0f, 0.0f, -1.0f));
+		const glm::vec3 up_world = glm::normalize(camera_world_R * glm::vec3(0.0f, 1.0f, 0.0f));
+		Camera_pose world{};
+
+		switch (camera->attach_type) {
+		case Camera_Attachment_Type::Eye:
+			world.eye = anchor_world;
+			world.at = world.eye + direction_world * camera->look_distance;
+			break;
+
+		case Camera_Attachment_Type::At:
+			world.at = anchor_world;
+			world.eye = world.at - direction_world * camera->look_distance;
+			break;
+
+		default:
+			std::cerr << "make_V_pose, worng Camera_Attachment_Type" << std::endl;
+			return std::nullopt;
+		}
+
+		world.up = up_world;
+
+		glm::mat4 V= glm::lookAt(world.eye, world.at, world.up);
+		Camera_viewport viewport_info = active.viewport;
+		float aspect = (win_size.height* viewport_info.height > 0) ? static_cast<float>(win_size.width* viewport_info.width) / static_cast<float>(win_size.height* viewport_info.height) : 1.0f;
+		glm::mat4 P = glm::perspective(camera->projection.fov, aspect, camera->projection.near, camera->projection.far);
+
+		return P*V;
+	}
+
+	const std::vector<Active_Camera_Info>& get_active_camera_list() {//
+		return active_list;
+	}
+
+
+
+};
 
 GLuint shaderProgramID = 0;
 GLuint VAO = 0, VBO_position = 0, EBO_index = 0;
@@ -446,7 +640,7 @@ unsigned int read_position_index(const char* token) {
 }
 
 // PDF 예제처럼 1차 통과에서 v/f 개수를 센 뒤, 2차 통과에서 배열을 채웁니다.
-bool read_obj_file(const char* filename, Base_models& models, Model_Type type) {
+bool read_obj_file(const char* filename, Base_models& models, Model_Type type)	 {
 	// 실행 디렉터리가 달라도 프로젝트 폴더의 cube.obj를 찾습니다.
 	std::filesystem::path path(filename);
 	if (!std::filesystem::exists(path)) {
@@ -625,8 +819,9 @@ void InitBuffer(const Base_models& models) {
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO_index);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, models.ebo_buffer.size() * sizeof(unsigned int), models.ebo_buffer.data(), GL_STATIC_DRAW);
 }
+
 // PDF의 M, V, P 좌표계 변환을 합성해 셰이더에 전달하고 켜진 면만 그립니다.
-void drawScene(int width, int height, const ModelStore& models) {
+void drawScene(int width, int height, ModelStore& models, CameraStore& camera_store,const Window_size& win_size) {
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	glUseProgram(shaderProgramID);
 	// PDF 예제의 uniform 행렬 전달 방식(glUniformMatrix4fv)을 사용합니다.
@@ -636,32 +831,32 @@ void drawScene(int width, int height, const ModelStore& models) {
 	glBindVertexArray(VAO);
 
 
+	for (const Active_Camera_Info& active : camera_store.get_active_camera_list()) {
+		std::optional<glm::mat4> VP=camera_store.make_VP_pose(active, models, win_size);
+		if (!VP.has_value()) { return; }
 
-	//   for (const Camera& camera : cameras) {
-	//       Camera camera;      //for (const Model& model : models)로 대체할 예정
-		   //카메라 위치와 바라보는 방향
-	const glm::mat4 V = glm::lookAt(glm::vec3(10.0f, 10.0f, 10.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-	const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
-	const glm::mat4 P = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 100.0f);
+		GLint x = active.viewport.x * win_size.width;
+		GLint y = active.viewport.y * win_size.height;
+		GLsizei w = active.viewport.width * win_size.width;
+		GLsizei h = active.viewport.height * win_size.height;
+		glViewport(x, y, w, h);		//뷰포트 설정
 
-	//      const glm::mat4 V = glm::lookAt(camera.pose.eye, camera.pose.at, camera.pose.up);
-	//       const float aspect = (camera.viewport.height> 0) ? static_cast<float>(camera.viewport.width) / static_cast<float>(camera.viewport.height) : 1.0f;
-		   //투영변환
-	//       const glm::mat4 P = glm::perspective(glm::radians(camera.projection.fov), aspect, camera.projection.fov, camera.projection.fov);
+		models.for_each_model([&](Model_Ref ref, const Model& model) {
+			if (!model.is_on || model.ebo_size == 0) return;
 
-	models.for_each_model([&](Model_Ref ref, const Model& model) {
-		if (!model.is_on || model.ebo_size == 0) return;
+			const glm::mat4 transform = *VP * model.world_M;
 
-		const glm::mat4 transform = P * V * model.world_M;
-		glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(transform));
-		glUniform3fv(colorLoc, 1, glm::value_ptr(model.color));
-		if (model.draw_type == Draw_Type::Lines) {
-			glDrawElements(GL_LINES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
-		}
-		else if (model.draw_type == Draw_Type::Triangles) {
-			glDrawElements(GL_TRIANGLES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
-		}
-		});
+			glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(transform));
+			glUniform3fv(colorLoc, 1, glm::value_ptr(model.color));
+
+			if (model.draw_type == Draw_Type::Lines) {
+				glDrawElements(GL_LINES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
+			}
+			else if (model.draw_type == Draw_Type::Triangles) {
+				glDrawElements(GL_TRIANGLES, model.ebo_size, GL_UNSIGNED_INT, model.ebo_offset);
+			}
+			});
+	}
 }
 
 // 숫자키 1~6은 ModelStore의 생성 순서에 따라 해당 모델의 표시 상태를 토글합니다.
@@ -718,21 +913,42 @@ void key_callback(GLFWwindow* window, int key, int, int action, int) {
 		return;
 	}
 }
-void framebuffer_size_callback(GLFWwindow* window, int w, int h) {
-	auto* win_size = static_cast<Window_size*>(glfwGetWindowUserPointer(window));
-	win_size->width = w;
-	win_size->height = h;
-	glViewport(0, 0, win_size->width, win_size->height);
+std::optional<Model_Ref> make_model(const Base_models&, ModelStore& model_store);
+bool add_camera(CameraStore& camera_store);
+
+struct Animation_State {
+	double start_time;
+	double last_walk_time;
+	std::optional<Mouse_Pos> previous_mouse_pos;
+};
+
+void animation(GLFWwindow* window, ModelStore& model_store, Model_Ref head_ref,
+	Animation_State& state);
+
+void rotate_whit_mouse(GLFWwindow* window, ModelStore& model_store, Model_Ref ref,	std::optional<Mouse_Pos>& previous_pos) {
+	if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+		previous_pos.reset();
+		return;
+	}
+
+	Mouse_Pos current_pos{};
+	glfwGetCursorPos(window, &current_pos.mx, &current_pos.my);
+	if (previous_pos) {
+		const double dx = current_pos.mx - previous_pos->mx;
+		const double dy = current_pos.my - previous_pos->my;
+		constexpr double degrees_per_pixel = 0.25;
+		if (dx != 0.0 || dy != 0.0) {
+			model_store.rotate(ref, glm::vec3(static_cast<float>(dy * degrees_per_pixel), static_cast<float>(dx * degrees_per_pixel), 0.0f));
+		}
+	}
+	previous_pos = current_pos;
 }
-bool make_model(const Base_models&, ModelStore& model_store);
-//bool make_camera(std::vector<Camera>&);
-void animation_walk(ModelStore& modelstore, const double& time_offset, double& least);
-void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& least);
 
 int main() {
 	Window_size win_size{ 800,600 };
 	Base_models base;
 	ModelStore model_sotre;
+	CameraStore camera_store;
 	if (!glfwInit()) {
 		std::cerr << "GLFW 초기화 실패\n";
 		return 1;
@@ -759,10 +975,8 @@ int main() {
 	try {
 		glEnable(GL_DEPTH_TEST); // PDF 설명의 깊이 검사: 가까운 면이 뒤쪽 면보다 앞에 보이게 합니다.
 		glClearColor(0.06f, 0.08f, 0.12f, 1.0f);
-		glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
 		glfwSetKeyCallback(window, key_callback);
 		glfwSetWindowUserPointer(window, &model_sotre);		//콜백함수에 추가할수 있도록
-		glfwSetWindowUserPointer(window, &win_size);
 		shaderProgramID = make_shaderProgram();
 		if (!read_obj_file("axis.txt", base, Model_Type::Axis)) return 1;
 		//        if (!read_obj_file("axis_color.txt", base,Cube)) return 1;
@@ -770,18 +984,19 @@ int main() {
 		if (!read_obj_file("line.txt", base, Model_Type::Line)) return 1;
 		InitBuffer(base);
 
-		make_model(base, model_sotre);
-		double walk_off = glfwGetTime();
-		double walk_least = walk_off;
-		while (!glfwWindowShouldClose(window)) {
-			int width = 0, height = 0;
-			glfwGetFramebufferSize(window, &width, &height);
+		const auto head_ref = make_model(base, model_sotre);
+		if (!head_ref || !add_camera(camera_store)) {
+			throw std::runtime_error("모델 또는 카메라 초기화 실패");
+		}
+		const double animation_start = glfwGetTime();
+		Animation_State animation_state{ animation_start, animation_start, std::nullopt };
 
-//			animation_walk(model_sotre, walk_off,walk_least);
-			aniamrion_size(model_sotre, walk_off, walk_least);
+		while (!glfwWindowShouldClose(window)) {
+			glfwGetFramebufferSize(window, &win_size.width, &win_size.height);
+			animation(window, model_sotre, *head_ref, animation_state);
 
 			model_sotre.update_dirty_world_matrices(std::nullopt);
-			drawScene(width, height, model_sotre);
+			drawScene(win_size.width, win_size.height, model_sotre, camera_store, win_size);
 			glfwSwapBuffers(window);
 			glfwPollEvents();
 		}
@@ -802,7 +1017,7 @@ int main() {
 	return 0;
 }
 
-bool make_model(const Base_models& bases, ModelStore& model_store) {
+std::optional<Model_Ref> make_model(const Base_models& bases, ModelStore& model_store) {
 	const auto create_cube = [&](const glm::vec3& color, const ModelCategory category,const glm::vec3& world_axis, const glm::vec3& size, const glm::vec3& parent_anchor_pos, std::optional<Model_Ref> parent)		-> std::optional<Model_Ref> {
 		ModelCreateInfo info{
 			Model_Type::Cube,			//고정값
@@ -841,7 +1056,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(0.0f, 0.0f, 0.0f),
 		std::nullopt);
 
-	if (!body_ref) return false;
+	if (!body_ref) return std::nullopt;
 	// 자식: 왼팔, 오른팔
 	const auto left_arm_ref = create_cube(
 		glm::vec3(0.0, 1.0, 0.0),
@@ -850,7 +1065,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 3.0f, 1.0f),
 		glm::vec3(-1.0f, 1.5f, 0.0f),
 		body_ref);
-	if (!left_arm_ref) return false;
+	if (!left_arm_ref) return std::nullopt;
 
 	const auto right_arm_ref = create_cube(
 		glm::vec3(0.0, 1.0, 0.0),
@@ -859,7 +1074,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 3.0f, 1.0f),
 		glm::vec3(1.0f, 1.5f, 0.0f),
 		body_ref);
-	if (!right_arm_ref) return false;
+	if (!right_arm_ref) return std::nullopt;
 
 	// 자식: 왼다리, 오른다리
 	const auto left_leg_ref = create_cube(
@@ -869,7 +1084,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 3.0f, 1.0f),
 		glm::vec3(-0.5f, -1.5f, 0.0f),
 		body_ref);
-	if (!left_leg_ref) return false;
+	if (!left_leg_ref) return std::nullopt;
 
 	const auto right_leg_ref = create_cube(
 		glm::vec3(1.0, 0.0, 1.0),
@@ -878,7 +1093,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 3.0f, 1.0f),
 		glm::vec3(0.5f, -1.5f, 0.0f),
 		body_ref);
-	if (!right_leg_ref) return false;
+	if (!right_leg_ref) return std::nullopt;
 
 	// 자식: 머리
 	const auto head_ref = create_cube(
@@ -888,7 +1103,7 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 1.0f, 1.0f),
 		glm::vec3(0.0f, 1.5f, 0.0f),
 		body_ref);
-	if (!head_ref) return false;
+	if (!head_ref) return std::nullopt;
 
 	const auto head_perspective_ref = create_line(
 		glm::vec3(0.0, 0.0, 1.0),
@@ -897,14 +1112,10 @@ bool make_model(const Base_models& bases, ModelStore& model_store) {
 		glm::vec3(1.0f, 1.0f, 1.0f),
 		glm::vec3(0.0f, 0.0f, -0.5f),
 		head_ref);
+	if (!head_perspective_ref) return std::nullopt;
 
 	model_store.rotate(*body_ref, glm::vec3(-30, 0, 0));
-	return true;
-}
-
-void animation(ModelStore& modelstore, const double& time_offset, double& least) {//
-	float deltatime = static_cast<float>(glfwGetTime() - time_offset);
-//	animation_walk(modelstore, deltatime);
+	return head_ref;
 }
 
 void animation_walk(ModelStore& modelstore, const double& time_offset, double& least) {
@@ -931,11 +1142,11 @@ void animation_walk(ModelStore& modelstore, const double& time_offset, double& l
 	std::cout << target_angle<<", "<< left_now << ", " << deltatime << std::endl;
 }
 
-void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& least) {
+
+void aniamrion_size(ModelStore& modelstore, const double& time_offset) {
 	Model_Ref ref{ 1,0 };	//몸
 	double now = glfwGetTime();
 	float deltatime = static_cast<float>(now - time_offset);
-	float del = static_cast<float>(now - least);
 	constexpr float walk_angle_max = 3.0f;	//다리의 최대 각도
 	constexpr float walk_leg_speed = 2.0f;  //틱당 다리각도의 변하는 정도
 	const float target_angle = walk_angle_max * std::sin(walk_leg_speed * deltatime);	//시간당 위치해야 할 다리의 각도 계산
@@ -944,4 +1155,51 @@ void aniamrion_size(ModelStore& modelstore, const double& time_offset, double& l
 	glm::vec3 nowl(target_angle, target_angle, target_angle);
 	modelstore.resize(ref, nowl - body_now);
 
+}
+
+void animation(GLFWwindow* window, ModelStore& model_store, Model_Ref head_ref,
+	Animation_State& state) {
+	rotate_whit_mouse(window, model_store, head_ref, state.previous_mouse_pos);
+
+	constexpr bool walk_enabled = false;
+	if (walk_enabled) {
+		animation_walk(model_store, state.start_time, state.last_walk_time);
+	}
+	aniamrion_size(model_store, state.start_time);
+}
+bool add_camera(CameraStore& camera_store) {
+	const auto create_camera = [&](const Camera_Projection_Type& projection_type, const Camera_Attachment_Type attachment_type, const float look_distance, float fov, float near, float far,
+		std::optional<Camera_Parent_Attachment> parent_info)		-> std::optional<Camera_Id> {
+		Camera_Create_Info info{
+			projection_type,			//고정값
+			attachment_type,
+			look_distance,
+			fov,
+			near,
+			far
+		};
+
+		return camera_store.create_camera(info, parent_info);
+		};
+
+	const auto add_active = [&](Camera_Id id, float x, float y, float width, float height)		-> bool {
+		Camera_viewport info{ x,y,width,height };
+		return camera_store.add_active(id, info);
+		};
+
+	const auto world_camera = create_camera(
+		Camera_Projection_Type::Perspective,
+		Camera_Attachment_Type::Eye,
+		glm::length(glm::vec3(10.0f, 10.0f, 10.0f)),
+		glm::radians( 45.0f),
+		0.1f,
+		100.0f,
+		std::optional<Camera_Parent_Attachment>{std::nullopt}
+		);
+	if (!world_camera) return false;
+	glm::vec3 transe = glm::vec3{ 10.0f,10.0f,10.0f } - camera_store.get_transform_info(*world_camera).translate;
+	glm::vec3 rotate = glm::vec3{ -45.0f, 35.26439f, 30.0f } - camera_store.get_transform_info(*world_camera).rotation;
+	camera_store.camera_move(*world_camera, transe);
+	camera_store.camera_rotate(*world_camera, rotate);
+	return add_active(*world_camera, 0, 0, 0.5, 1);
 }

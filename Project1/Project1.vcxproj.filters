@@ -47,6 +47,9 @@
     <ClCompile Include="main.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="소스.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <Text Include="axis.txt">
@@ -62,6 +65,9 @@
       <Filter>리소스 파일</Filter>
     </Text>
     <Text Include="line.txt">
+      <Filter>리소스 파일</Filter>
+    </Text>
+    <Text Include="plane.txt">
       <Filter>리소스 파일</Filter>
     </Text>
   </ItemGroup>

@@ -14,3 +14,6 @@ Active_Camera_Info내의 변수(x,y,w,h)
 glViewport(x*W, y*H, w*W, h*H)
 aspect는 W,H로 결정
 */
+/*
+eye랑 at 모두 attach형식이라면?
+*/
