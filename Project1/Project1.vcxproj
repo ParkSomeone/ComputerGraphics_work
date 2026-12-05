@@ -141,6 +141,7 @@
   <ItemGroup>
     <None Include="frag.glsl" />
     <None Include="fragment.glsl" />
+    <None Include="spike.obj" />
     <None Include="vert.glsl" />
     <None Include="vertex.glsl" />
   </ItemGroup>
@@ -178,6 +179,7 @@
       <FileType>Document</FileType>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
     </Object>
+    <None Include="hitbox_cube.obj" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

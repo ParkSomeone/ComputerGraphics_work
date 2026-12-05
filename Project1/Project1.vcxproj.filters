@@ -75,5 +75,8 @@
     <Object Include="cube.obj">
       <Filter>리소스 파일</Filter>
     </Object>
+    <None Include="hitbox_cube.obj">
+      <Filter>리소스 파일</Filter>
+    </None>
   </ItemGroup>
 </Project>

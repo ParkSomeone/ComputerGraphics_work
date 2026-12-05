@@ -77,6 +77,8 @@ StyleCopReport.xml
 *.meta
 *.obj
 !Project1/cube.obj
+!Project1/hitbox_cube.obj
+!Project1/spike.obj
 *.iobj
 *.pch
 *.pdb
