@@ -27,21 +27,10 @@
     <None Include="vert.glsl">
       <Filter>리소스 파일</Filter>
     </None>
+    <None Include="spike.obj" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="001.cpp">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
     <ClCompile Include="000.cpp">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
-    <ClCompile Include="001_config.cpp">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
-    <ClCompile Include="002.cpp">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
-    <ClCompile Include="003.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="main.cpp">
