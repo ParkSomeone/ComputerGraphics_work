@@ -139,10 +139,8 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <None Include="frag.glsl" />
     <None Include="fragment.glsl" />
     <None Include="spike.obj" />
-    <None Include="vert.glsl" />
     <None Include="vertex.glsl" />
   </ItemGroup>
   <ItemGroup>
@@ -158,6 +156,7 @@
     <Text Include="axi.txt" />
     <Text Include="axis.txt" />
     <Text Include="axis_color.txt" />
+    <Text Include="crystal.obj" />
     <Text Include="cube_color.txt" />
     <Text Include="line.txt" />
     <Text Include="plane.txt" />
@@ -168,6 +167,9 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
     </Object>
     <None Include="hitbox_cube.obj" />
+    <Object Include="platform.obj">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
+    </Object>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

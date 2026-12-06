@@ -21,12 +21,6 @@
     <None Include="vertex.glsl">
       <Filter>리소스 파일</Filter>
     </None>
-    <None Include="frag.glsl">
-      <Filter>리소스 파일</Filter>
-    </None>
-    <None Include="vert.glsl">
-      <Filter>리소스 파일</Filter>
-    </None>
     <None Include="spike.obj" />
   </ItemGroup>
   <ItemGroup>
@@ -59,6 +53,9 @@
     <Text Include="plane.txt">
       <Filter>리소스 파일</Filter>
     </Text>
+    <Text Include="crystal.obj">
+      <Filter>헤더 파일</Filter>
+    </Text>
   </ItemGroup>
   <ItemGroup>
     <Object Include="cube.obj">
@@ -67,5 +64,8 @@
     <None Include="hitbox_cube.obj">
       <Filter>리소스 파일</Filter>
     </None>
+    <Object Include="platform.obj">
+      <Filter>헤더 파일</Filter>
+    </Object>
   </ItemGroup>
 </Project>

@@ -32,9 +32,9 @@ using Model_Member = std::uint32_t;
 using Camera_Id = std::uint64_t;
 
 enum class Draw_Type { Points, Triangles, Lines };
-enum class Model_Type { Line, Axis, Cube, HitboxCube, Plane, Spike };
+enum class Model_Type { Line, Axis, Cube, HitboxCube, Plane, Spike, Crystal, Platform };
 enum class MoveMode { Relative, Absolute };//model_set_world_position()에 사용됨 Relative:이동량, Absolute: 절대좌표
-enum class ModelCategory { player, object };//모델 그룹의 카테고리
+enum class ModelCategory { player, object, rotating_bar, move_platform};//모델 그룹의 카테고리
 enum class Camera_Projection_Type { Ortho, Perspective };//직교투영, 원근투영
 enum class Camera_Attachment_Type { Eye, At };//모델이 eye기준인지 at기준인지
 
@@ -338,6 +338,12 @@ public:
 			return nullptr;
 		}
 		return &model_iter->second;
+	}
+	std::optional<ModelCategory> get_category(Model_Ref ref) const {
+		const auto group = groups_.find(ref.group_id);
+		if (group == groups_.end() || group->second.members.find(ref.model_id) == group->second.members.end())
+			return std::nullopt;
+		return group->second.category;
 	}
 	//모델 껏다켜는 함수
 	bool toggle_model_at_order(size_t target_index) {
@@ -879,6 +885,7 @@ struct Ground_State {
 	bool grounded = false;
 	std::optional<Model_Ref> support_ref;
 	glm::vec3 normal{ 0.0f, 1.0f, 0.0f };
+	bool rotating_support = false;
 };
 
 struct Animation_State {
@@ -896,7 +903,6 @@ struct Key_Callback_State {
 	const Model_Refs& model_refs;
 	Animation_Flags& animation_on;
 	Animation_State& animation_state;
-	glm::vec3 pending_move{ 0.0f };
 };
 
 // 숫자키 1~6은 ModelStore의 생성 순서에 따라 해당 모델의 표시 상태를 토글합니다.
@@ -917,46 +923,47 @@ void key_callback(GLFWwindow* window, int key, int, int action, int) {
 	case GLFW_KEY_SPACE:
 		state->animation_state.jump_requested = true;
 		return;
-	case GLFW_KEY_1:
-	case GLFW_KEY_2:
-	case GLFW_KEY_3:
-	case GLFW_KEY_4:
-	case GLFW_KEY_5:
-	case GLFW_KEY_6: {
-		const size_t model_index = static_cast<size_t>(key - GLFW_KEY_1);
-		model_store->toggle_model_at_order(model_index);
-		return;
-	}
-	case GLFW_KEY_8:
-		model_store->rotate(ref, glm::vec3(0, -5, 0));
-		break;
-	case GLFW_KEY_9:
-		model_store->rotate(ref, glm::vec3(0, 5, 0));
-		break;
-	case GLFW_KEY_O:
-		model_store->rotate(ref_l, glm::vec3(5,0 , 0));
-		model_store->rotate(ref_r, glm::vec3(-5, 0, 0));
-		break;
-	case GLFW_KEY_P:
-		model_store->rotate(ref_l, glm::vec3(-1, 0, 0));
-		model_store->rotate(ref_r, glm::vec3(1, 0, 0));
-		break;
-	case GLFW_KEY_A:
-	case GLFW_KEY_S:
-	case GLFW_KEY_D: {
-		const float offset = key == GLFW_KEY_A ? 90.0f : (key == GLFW_KEY_S ? 180.0f : -90.0f);
-		const float yaw = model_store->get_transe_info(ref).rotation.y + offset;
-		const glm::quat turn = glm::angleAxis(glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
-		state->pending_move += turn * glm::vec3(0.0f, 0.0f, -1.0f);
-		return;
-	}
 	default:
 		return;
 	}
 }
+struct Moving_Platform {
+	Model_Ref model_ref;
+	Model_Ref hitbox_ref;
+	glm::vec3 start_pos;
+	glm::vec3 end_pos;
+	float speed = 2.0f;
+	float distance = 0.0f;
+	bool toward_end = true;
+};
+
+// 끝점을 넘는 프레임은 왕복 경로를 나누어 검사한다.
+std::vector<glm::vec3> advance_platform(Moving_Platform& platform, float dt) {
+	std::vector<glm::vec3> segments;
+	const glm::vec3 path = platform.end_pos - platform.start_pos;
+	const float length = glm::length(path);
+	if (length <= 1e-6f || platform.speed <= 0.0f || dt <= 0.0f) return segments;
+	const glm::vec3 direction = path / length;
+	float remaining = platform.speed * dt;
+	while (remaining > 0.0f) {
+		const float available = platform.toward_end ? length - platform.distance : platform.distance;
+		const float travel = std::min(remaining, available);
+		if (travel > 0.0f) {
+			segments.push_back(direction * (platform.toward_end ? travel : -travel));
+			platform.distance += platform.toward_end ? travel : -travel;
+			remaining -= travel;
+		}
+		if (travel >= available) {
+			platform.distance = platform.toward_end ? length : 0.0f;
+			platform.toward_end = !platform.toward_end;
+		}
+	}
+	return segments;
+}
+
 bool make_model(const Base_models&, ModelStore& model_store, Model_Refs& model_refs,
 	std::vector<Model_Ref>& Obstacles, std::vector<Model_Ref>& Obstacles_rotate,
-	std::vector<Model_Ref>& Supports);
+	std::vector<Model_Ref>& Supports, std::vector<Moving_Platform>& moving_platforms);
 bool add_camera(CameraStore& camera_store, Camera_Refs& camera_refs, const Model_Refs& model_refs);
 
 void game_over(ModelStore& model_store, Model_Ref body_ref) {
@@ -972,6 +979,7 @@ glm::vec3 hitbox_world_radius(const glm::mat4& world) {
 struct Sweep_Hit {
 	float time;
 	glm::vec3 normal;
+	float penetration_depth = 0.0f;
 };
 
 std::optional<Sweep_Hit> sweep_hitboxes(const glm::mat4& moving, const glm::mat4& obstacle,
@@ -1039,8 +1047,14 @@ std::optional<Sweep_Hit> sweep_hitboxes(const glm::mat4& moving, const glm::mat4
 		&& (escape_speed > 0.0f || (min_depth <= 1e-5f && escape_speed == 0.0f))) {
 		return std::nullopt;
 	}
-	return Sweep_Hit{ enter, min_depth >= 0.0f ? overlap_normal : contact_normal };
+	return Sweep_Hit{ enter, min_depth >= 0.0f ? overlap_normal : contact_normal,
+		std::max(0.0f, min_depth) };
 }
+
+struct Motion_Contacts {
+	bool floor = false;
+	bool ceiling = false;
+};
 
 Ground_State find_support(ModelStore& models, Model_Ref body_hitbox,
 	Model_Ref plane, float ground_y, const std::vector<Model_Ref>& Supports) {
@@ -1059,7 +1073,8 @@ Ground_State find_support(ModelStore& models, Model_Ref body_hitbox,
 		const auto hit = sweep_hitboxes(world, *support_world,
 			glm::vec3(0.0f, -probe_distance, 0.0f));
 		if (hit && hit->normal.y > 0.7f && hit->time <= closest) {
-			ground = { true, support_ref, hit->normal };
+			ground = { true, support_ref, hit->normal,
+				models.get_category(support_ref) == ModelCategory::rotating_bar };
 			closest = hit->time;
 		}
 	}
@@ -1069,10 +1084,13 @@ Ground_State find_support(ModelStore& models, Model_Ref body_hitbox,
 bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref body_hitbox_ref,
 	const std::vector<Model_Ref>& Obstacles, const std::vector<Model_Ref>& Obstacles_rotate,
 	const std::vector<Model_Ref>& Supports,
-	const glm::vec3& requested_move, float requested_yaw, float ground_y, bool& vertical_blocked) {
-	vertical_blocked = false;
+	std::vector<Moving_Platform>& moving_platforms, float frame_delta,
+	const glm::vec3& requested_move, float requested_yaw, float ground_y,
+	const Ground_State& ground, Motion_Contacts& contacts) {
+	contacts = {};
 	struct RotatingHitbox {
 		Model_Ref bar_ref;
+		Model_Ref hitbox_ref;
 		glm::mat4 world;
 		glm::vec3 pivot;
 		float yaw_delta = 0.0f;
@@ -1099,11 +1117,27 @@ bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref
 		if (bar == nullptr) continue;
 		const glm::mat4 world = model_store.retrun_M(hitbox_ref).value();
 		const glm::vec3 pivot(bar->world_pose_M * glm::vec4(bar->world_pivot, 1.0f));
-		bars.push_back({ bar_ref, world, pivot });
+		bars.push_back({ bar_ref, hitbox_ref, world, pivot });
 	}
 
 	std::vector<glm::mat4> stationary_supports;
+	struct MovingHitbox {
+		Moving_Platform* platform;
+		glm::mat4 world;
+		glm::vec3 applied{ 0.0f };
+	};
+	std::vector<MovingHitbox> movers;
+	for (auto& platform : moving_platforms) {
+		if (model_store.get_category(platform.model_ref) != ModelCategory::move_platform) continue;
+		if (const auto world = model_store.retrun_M(platform.hitbox_ref))
+			movers.push_back({ &platform, *world });
+	}
 	for (const Model_Ref support_ref : Supports) {
+		const bool moving = std::any_of(movers.begin(), movers.end(), [&](const MovingHitbox& item) {
+			return item.platform->hitbox_ref.group_id == support_ref.group_id
+				&& item.platform->hitbox_ref.model_id == support_ref.model_id;
+		});
+		if (moving) continue;
 		const bool rotating = std::any_of(Obstacles_rotate.begin(), Obstacles_rotate.end(),
 			[&](Model_Ref ref) {
 				return ref.group_id == support_ref.group_id && ref.model_id == support_ref.model_id;
@@ -1117,30 +1151,12 @@ bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref
 	glm::mat4 body_world = model_store.retrun_M(body_hitbox_ref).value();
 	const glm::vec3 body_start(model_store.retrun_M(body_ref).value()[3]);
 	glm::vec3 applied_move(0.0f);
-	const auto try_move = [&](const glm::vec3& delta, const RotatingHitbox* pushing_bar = nullptr) {
-		float allowed = 1.0f;
-		if (delta.y < 0.0f) {
-			const float bottom = body_world[3].y - hitbox_world_radius(body_world).y;
-			allowed = std::clamp((bottom - ground_y) / -delta.y, 0.0f, 1.0f);
-		}
-		const float distance = glm::length(delta);
-		if (distance > 0.0f) {
-			for (const auto& support : stationary_supports) {
-				if (const auto contact = sweep_hitboxes(body_world, support, delta, true)) {
-					allowed = std::min(allowed, std::max(0.0f, contact->time - 0.0001f / distance));
-				}
-			}
-			for (const auto& bar : bars) {
-				if (&bar == pushing_bar) continue;
-				if (const auto contact = sweep_hitboxes(body_world, bar.world, delta, true)) {
-					constexpr float contact_gap = 0.0001f;
-					allowed = std::min(allowed, std::max(0.0f, contact->time - contact_gap / distance));
-				}
-			}
-		}
-
-		const glm::vec3 movement = delta * allowed;
-		if (delta.y != 0.0f && allowed < 1.0f) vertical_blocked = true;
+	constexpr float skin = 0.0001f;
+	const auto record_contact = [&](const glm::vec3& normal) {
+		if (normal.y > 0.7f) contacts.floor = true;
+		if (normal.y < -0.7f) contacts.ceiling = true;
+	};
+	const auto apply_delta = [&](const glm::vec3& movement) {
 		for (const auto& spike : spike_hitboxes) {
 			if (sweep_hitboxes(body_world, spike, movement)) return false;
 		}
@@ -1148,9 +1164,63 @@ bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref
 		body_world[3] += glm::vec4(movement, 0.0f);
 		return true;
 	};
+	// 기존 겹침은 최소 침투 축으로 해소하고 보정 경로의 가시 충돌도 검사한다.
+	const auto depenetrate = [&]() {
+		for (int iteration = 0; iteration < 12; ++iteration) {
+			bool corrected = false;
+			const float bottom = body_world[3].y - hitbox_world_radius(body_world).y;
+			if (bottom < ground_y) {
+				if (!apply_delta(glm::vec3(0.0f, ground_y - bottom + skin, 0.0f))) return false;
+				contacts.floor = true;
+				corrected = true;
+			}
+			const auto separate = [&](const glm::mat4& obstacle) {
+				const auto hit = sweep_hitboxes(body_world, obstacle, glm::vec3(0.0f));
+				if (!hit || hit->penetration_depth <= 1e-6f) return true;
+				record_contact(hit->normal);
+				corrected = true;
+				return apply_delta(hit->normal * (hit->penetration_depth + skin));
+			};
+			for (const auto& support : stationary_supports) if (!separate(support)) return false;
+			for (const auto& bar : bars) if (!separate(bar.world)) return false;
+			for (const auto& mover : movers) if (!separate(mover.world)) return false;
+			if (!corrected) break;
+		}
+		return true;
+	};
+	const auto try_move = [&](glm::vec3 remaining, const RotatingHitbox* pushing_bar = nullptr,
+		const MovingHitbox* pushing_platform = nullptr) {
+		for (int iteration = 0; iteration < 8 && glm::length(remaining) > 1e-7f; ++iteration) {
+			std::optional<Sweep_Hit> nearest;
+			const auto consider = [&](const glm::mat4& obstacle) {
+				const auto hit = sweep_hitboxes(body_world, obstacle, remaining, true);
+				if (hit && glm::dot(remaining, hit->normal) < -1e-8f
+					&& (!nearest || hit->time < nearest->time)) nearest = hit;
+			};
+			if (remaining.y < 0.0f) {
+				const float bottom = body_world[3].y - hitbox_world_radius(body_world).y;
+				const float time = (ground_y - bottom) / remaining.y;
+				if (time >= 0.0f && time <= 1.0f)
+					nearest = Sweep_Hit{ time, glm::vec3(0.0f, 1.0f, 0.0f) };
+			}
+			for (const auto& support : stationary_supports) consider(support);
+			for (const auto& bar : bars) if (&bar != pushing_bar) consider(bar.world);
+			for (const auto& mover : movers) if (&mover != pushing_platform) consider(mover.world);
+			if (!nearest) return apply_delta(remaining);
+			const float approach = -glm::dot(remaining, nearest->normal);
+			const float fraction = std::max(0.0f, nearest->time - skin / approach);
+			if (!apply_delta(remaining * fraction)) return false;
+			record_contact(nearest->normal);
+			remaining *= 1.0f - fraction;
+			remaining -= nearest->normal * std::min(0.0f, glm::dot(remaining, nearest->normal));
+		}
+		return true;
+	};
 
 	// 이동과 막대의 회전을 같은 시간 구간으로 나눠 후보 자세를 검사한다.
-	const float step_count = std::max(glm::length(requested_move) / 0.1f, std::abs(requested_yaw) / 0.5f);
+	float step_count = std::max(glm::length(requested_move) / 0.1f, std::abs(requested_yaw) / 0.5f);
+	for (const auto& mover : movers)
+		step_count = std::max(step_count, mover.platform->speed * frame_delta / 0.05f);
 	const int steps = std::max(1, static_cast<int>(std::ceil(step_count)));
 	const glm::vec3 step_move = requested_move / static_cast<float>(steps);
 	const float step_yaw = requested_yaw / static_cast<float>(steps);
@@ -1158,21 +1228,51 @@ bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref
 	const glm::quat turn = glm::angleAxis(glm::radians(step_yaw), y_axis);
 	const glm::mat4 rotation = glm::mat4_cast(turn);
 	bool survived = true;
-	const glm::vec3 vertical_move(0.0f, step_move.y, 0.0f);
-	const glm::vec3 horizontal_move(step_move.x, 0.0f, step_move.z);
 
 	for (int step = 0; step < steps && survived; ++step) {
-		if ((vertical_move.y != 0.0f && !try_move(vertical_move)) || !try_move(horizontal_move)) {
+		if (!depenetrate()) {
 			survived = false;
 			break;
 		}
+		for (auto& mover : movers) {
+			auto next = *mover.platform;
+			const auto segments = advance_platform(next, frame_delta / static_cast<float>(steps));
+			for (const glm::vec3& delta : segments) {
+				const auto support = sweep_hitboxes(body_world, mover.world, glm::vec3(0.0f, -0.01f, 0.0f));
+				const bool carried = requested_move.y <= 0.0f && support && support->normal.y > 0.7f;
+				const auto impact = sweep_hitboxes(body_world, mover.world, -delta, true);
+				glm::vec3 push(0.0f);
+				if (carried) push = delta;
+				else if (impact && glm::dot(delta, impact->normal) > 0.0f) {
+					push = impact->normal * (glm::dot(delta, impact->normal) * (1.0f - impact->time) + skin);
+					record_contact(impact->normal);
+				}
+				mover.world[3] += glm::vec4(delta, 0.0f);
+				mover.applied += delta;
+				if (!try_move(push, nullptr, &mover) || !depenetrate()) survived = false;
+			}
+			*mover.platform = next;
+			if (!survived) break;
+		}
+		if (!survived) break;
 		for (auto& bar : bars) {
 			if (step_yaw == 0.0f) break;
+			if (model_store.get_category(bar.hitbox_ref) != ModelCategory::rotating_bar) continue;
+			// find_support()가 선택한 윗면 지지를 회전 이동에도 사용한다.
+			// 점프 시 ground는 비워지며, 발판을 벗어나면 구간별 탐색이 실패한다.
+			bool supported_by_bar = ground.grounded && ground.rotating_support && ground.support_ref
+				&& ground.support_ref->group_id == bar.hitbox_ref.group_id
+				&& ground.support_ref->model_id == bar.hitbox_ref.model_id;
+			if (supported_by_bar) {
+				const auto support = sweep_hitboxes(body_world, bar.world,
+					glm::vec3(0.0f, -0.01f, 0.0f));
+				supported_by_bar = support && support->normal.y > 0.7f;
+			}
 			const glm::mat4 turn_about_pivot = glm::translate(glm::mat4(1.0f), bar.pivot)
 				* rotation * glm::translate(glm::mat4(1.0f), -bar.pivot);
 			bar.world = turn_about_pivot * bar.world;
 			bar.yaw_delta += step_yaw;
-			if (!sweep_hitboxes(body_world, bar.world, glm::vec3(0.0f))) continue;
+			if (!supported_by_bar && !sweep_hitboxes(body_world, bar.world, glm::vec3(0.0f))) continue;
 
 			glm::vec3 offset = body_start + applied_move - bar.pivot;
 			offset.y = 0.0f;
@@ -1181,8 +1281,11 @@ bool resolve_frame_motion(ModelStore& model_store, Model_Ref body_ref, Model_Ref
 				break;
 			}
 		}
+		// 회전으로 생긴 겹침을 해소한 뒤 수평·수직 이동을 함께 검사한다.
+		if (survived) survived = depenetrate() && try_move(step_move) && depenetrate();
 	}
 
+	for (const auto& mover : movers) model_store.move(mover.platform->model_ref, mover.applied);
 	for (const auto& bar : bars) {
 		if (bar.yaw_delta == 0.0f) continue;
 		const float yaw = model_store.get_transe_info(bar.bar_ref).rotation.y;
@@ -1201,7 +1304,7 @@ void animation(GLFWwindow* window, ModelStore& model_store, const Model_Refs& mo
 
 void rotate_whit_mouse(GLFWwindow* window, ModelStore& model_store, Model_Ref head_ref,
 	Model_Ref body_ref, std::optional<Mouse_Pos>& previous_pos) {
-	if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+	if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT)) {
 		previous_pos.reset();
 		return;
 	}
@@ -1233,6 +1336,8 @@ void rotate_whit_mouse(GLFWwindow* window, ModelStore& model_store, Model_Ref he
 }
 
 int main() {
+	int get_crystal{ 0 };
+	bool crystal_collected = false;
 	Window_size win_size{ 1600,900 };
 	Base_models base;
 	ModelStore model_sotre;
@@ -1259,6 +1364,7 @@ int main() {
 		return 1;
 	}
 	while (glGetError() != GL_NO_ERROR) {} // GLEW 초기화로 남은 오류만 정리합니다.
+	glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
 	try {
 		glEnable(GL_DEPTH_TEST); // PDF 설명의 깊이 검사: 가까운 면이 뒤쪽 면보다 앞에 보이게 합니다.
@@ -1271,6 +1377,8 @@ int main() {
 		if (!read_obj_file("hitbox_cube.obj", base, Model_Type::HitboxCube)) return 1;
 		if (!read_obj_file("plane.txt", base, Model_Type::Plane)) return 1;
 		if (!read_obj_file("spike.obj", base, Model_Type::Spike)) return 1;
+		if (!read_obj_file("crystal.obj", base, Model_Type::Crystal)) return 1;
+		if (!read_obj_file("platform.obj", base, Model_Type::Platform)) return 1;
 		InitBuffer(base);
 
 
@@ -1279,6 +1387,7 @@ int main() {
 		std::vector<Model_Ref> Obstacles;
 		std::vector<Model_Ref> Obstacles_rotate;
 		std::vector<Model_Ref> Supports;
+		std::vector<Moving_Platform> moving_platforms;
 		Animation_Flags animation_on{
 			{ "move", false },
 			{ "size", false },
@@ -1286,7 +1395,7 @@ int main() {
 			{ "rotating_bar", true },
 			{ "mouse_rotate", true }
 		};
-		if (!make_model(base, model_sotre, model_refs, Obstacles, Obstacles_rotate, Supports)
+		if (!make_model(base, model_sotre, model_refs, Obstacles, Obstacles_rotate, Supports, moving_platforms)
 			|| !add_camera(camera_store, camera_refs, model_refs)) {
 			throw std::runtime_error("모델 또는 카메라 초기화 실패");
 		}
@@ -1298,6 +1407,8 @@ int main() {
 		const Model_Ref body_ref = model_refs.at("body").value();
 		const Model_Ref hitbox_ref = model_refs.at("body_hitbox").value();
 		const Model_Ref plane_ref = model_refs.at("plane").value();
+		const Model_Ref crystal_ref = model_refs.at("crystal").value();
+		const Model_Ref crystal_hitbox_ref = model_refs.at("crystal_hitbox").value();
 		const float ground_y = model_sotre.retrun_M(plane_ref).value()[3].y;
 		const glm::mat4 initial_hitbox = model_sotre.retrun_M(hitbox_ref).value();
 		const float initial_bottom = initial_hitbox[3].y - hitbox_world_radius(initial_hitbox).y;
@@ -1308,11 +1419,14 @@ int main() {
 
 		while (!glfwWindowShouldClose(window)) {
 			glfwGetFramebufferSize(window, &win_size.width, &win_size.height);
-			animation_on.at("move") = glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS;
+			animation_on.at("move") = glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS
+				|| glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS
+				|| glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS
+				|| glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
 			const double now = glfwGetTime();
 			const double frame_delta = now - animation_state.last_frame_time;
 			animation_state.last_frame_time = now;
-			glm::vec3 requested_move = std::exchange(key_state.pending_move, glm::vec3(0.0f));
+			glm::vec3 requested_move(0.0f);
 			animation(window, model_sotre, model_refs, animation_on,
 				animation_state, now, frame_delta, requested_move);
 
@@ -1321,9 +1435,10 @@ int main() {
 				animation_state.ground = find_support(model_sotre, hitbox_ref, plane_ref, ground_y, Supports);
 			}
 			constexpr float gravity = 9.81f;
+			const float jump_power = 2.0f;
 			if (animation_state.ground.grounded) animation_state.vertical_velocity = 0.0f;
 			if (std::exchange(animation_state.jump_requested, false) && animation_state.ground.grounded) {
-				animation_state.vertical_velocity = std::sqrt(2.0f * gravity * 1.0f);
+				animation_state.vertical_velocity = std::sqrt(2.0f * gravity * jump_power);
 				animation_state.ground = {};
 				animation_on.at("jump") = true;
 			}
@@ -1331,12 +1446,13 @@ int main() {
 			requested_move.y += animation_state.vertical_velocity * dt - 0.5f * gravity * dt * dt;
 			animation_state.vertical_velocity -= gravity * dt;
 
-			constexpr float bar_yaw_speed = 10.0f;
+			constexpr float bar_yaw_speed = 300.0f;
 			const float requested_yaw = animation_on.at("rotating_bar")
 				? bar_yaw_speed * static_cast<float>(frame_delta) : 0.0f;
-			bool vertical_blocked = false;
+			Motion_Contacts contacts;
 			if (!resolve_frame_motion(model_sotre, body_ref, hitbox_ref, Obstacles, Obstacles_rotate, Supports,
-				requested_move, requested_yaw, ground_y, vertical_blocked)) {
+				moving_platforms, dt,
+				requested_move, requested_yaw, ground_y, animation_state.ground, contacts)) {
 				game_over(model_sotre, body_ref);
 				animation_on.at("jump") = false;
 				animation_state.vertical_velocity = 0.0f;
@@ -1344,7 +1460,9 @@ int main() {
 				animation_state.jump_requested = false;
 			}
 			else {
-				if (vertical_blocked) animation_state.vertical_velocity = 0.0f;
+				if ((contacts.floor && animation_state.vertical_velocity < 0.0f)
+					|| (contacts.ceiling && animation_state.vertical_velocity > 0.0f))
+					animation_state.vertical_velocity = 0.0f;
 				animation_state.ground = {};
 				if (animation_state.vertical_velocity <= 0.0f) {
 					animation_state.ground = find_support(model_sotre, hitbox_ref, plane_ref, ground_y, Supports);
@@ -1355,6 +1473,15 @@ int main() {
 				}
 			}
 			model_sotre.update_dirty_world_matrices(std::nullopt);
+			if (!crystal_collected && sweep_hitboxes(
+				model_sotre.retrun_M(hitbox_ref).value(),
+				model_sotre.retrun_M(crystal_hitbox_ref).value(), glm::vec3(0.0f))) {
+				model_sotre.find_model(crystal_ref)->is_on = false;
+				model_sotre.find_model(crystal_hitbox_ref)->is_on = false;
+				crystal_collected = true;
+				++get_crystal;
+				std::cout << "get_crystal: " << get_crystal << '\n';
+			}
 			drawScene(win_size.width, win_size.height, model_sotre, camera_store, win_size);
 			glfwSwapBuffers(window);
 			glfwPollEvents();
@@ -1378,7 +1505,7 @@ int main() {
 
 bool make_model(const Base_models& bases, ModelStore& model_store, Model_Refs& model_refs,
 	std::vector<Model_Ref>& Obstacles, std::vector<Model_Ref>& Obstacles_rotate,
-	std::vector<Model_Ref>& Supports) {
+	std::vector<Model_Ref>& Supports, std::vector<Moving_Platform>& moving_platforms) {
 	const auto create_triangle_model = [&](const std::string& name, Model_Type type,
 		const glm::vec3& color, ModelCategory category, const glm::vec3& world_axis,
 		const glm::vec3& size, const glm::vec3& parent_anchor_pos,
@@ -1542,6 +1669,9 @@ bool make_model(const Base_models& bases, ModelStore& model_store, Model_Refs& m
 		body_ref);
 	if (!head_ref) return false;
 
+	const auto hitbox_ref = create_hitbox("body_hitbox", *body_ref);
+	if (!hitbox_ref) return false;
+
 	const auto head_perspective_ref = create_line(
 		"head_perspective",
 		glm::vec3(0.0, 0.0, 1.0),
@@ -1552,8 +1682,6 @@ bool make_model(const Base_models& bases, ModelStore& model_store, Model_Refs& m
 		head_ref);
 	if (!head_perspective_ref) return false;
 
-	const auto hitbox_ref = create_hitbox("body_hitbox", *body_ref);
-	if (!hitbox_ref) return false;
 
 	const glm::vec3 current_scale = model_store.get_transe_info(*body_ref).scale;
 	model_store.resize(*body_ref, -current_scale+glm::vec3(0.3f, 0.3f, 0.3f));
@@ -1587,35 +1715,86 @@ bool make_model(const Base_models& bases, ModelStore& model_store, Model_Refs& m
 	Obstacles.push_back(*spike_ref);
 
 	const glm::vec3 root_size(0.5f, 1.0f, 0.5f);
-	const glm::vec3 bar_size(0.125f, 0.125f, 10.0f);
-	const glm::vec3 bar_anchor(0.0f, (root_size.y - bar_size.y) * 0.5f, 0.0f);
+	const glm::vec3 bar_size(0.125f, 0.125f, 5.0f);
+	const glm::vec3 bar_anchor(0.0f, (root_size.y - bar_size.y) * 0.25f, 0.0f);
 	const float root_y = root_size.y * 0.5f;
 	const auto bar_root_ref = create_triangle_model(
 		"rotating_bar_root", 
 		Model_Type::Cube,
 		glm::vec3(0.25f, 0.3f, 0.4f),
-		ModelCategory::object, 
+		ModelCategory::rotating_bar, 
 		glm::vec3(0.0f), 
 		root_size, 
 		glm::vec3(5.0f, root_y, 5.0f),
 		std::nullopt);
 	if (!bar_root_ref) return false;
 
-	const auto bar_ref = create_triangle_model(
-		"rotating_bar", 
+	const auto bar_ref_l = create_triangle_model(
+		"rotating_bar_l", 
 		Model_Type::Cube,
 		glm::vec3(0.9f, 0.45f, 0.1f),
-		ModelCategory::object, 
+		ModelCategory::rotating_bar, 
 		glm::vec3(0.0f, 0.0f, -0.5f), 
 		bar_size, 
 		bar_anchor, 
 		bar_root_ref);
-	if (!bar_ref) return false;
+	if (!bar_ref_l) return false;
 
-	const auto bar_hitbox_ref = create_hitbox("rotating_bar_hitbox", *bar_ref, bar_size);
-	if (!bar_hitbox_ref) return false;
-	Obstacles_rotate.push_back(*bar_hitbox_ref);
-	Supports.push_back(*bar_hitbox_ref);
+	const auto bar_hitbox_ref_l = create_hitbox("rotating_bar_hitbox", *bar_ref_l, bar_size);
+	if (!bar_hitbox_ref_l) return false;
+	Obstacles_rotate.push_back(*bar_hitbox_ref_l);
+	Supports.push_back(*bar_hitbox_ref_l);
+
+	const auto bar_ref_r = create_triangle_model(
+		"rotating_bar_r",
+		Model_Type::Cube,
+		glm::vec3(0.9f, 0.45f, 0.1f),
+		ModelCategory::rotating_bar,
+		glm::vec3(0.0f, 0.0f, 0.5f),
+		bar_size,
+		bar_anchor,
+		bar_root_ref);
+	if (!bar_ref_r) return false;
+
+	const auto bar_hitbox_ref_r = create_hitbox("rotating_bar_hitbox", *bar_ref_r, bar_size);
+	if (!bar_hitbox_ref_r) return false;
+	Obstacles_rotate.push_back(*bar_hitbox_ref_r);
+	Supports.push_back(*bar_hitbox_ref_r);
+
+	const glm::vec3 platform_start(-3.0f, 0.0f, -3.0f);
+	const glm::vec3 platform_end(-3.0f, 5.0f, -3.0f);
+	const auto platform_ref = create_triangle_model(
+		"moving_platform", 
+		Model_Type::Cube, 
+		glm::vec3(0.2f, 0.6f, 0.9f),
+		ModelCategory::move_platform, 
+		glm::vec3(0.0f), 
+		glm::vec3(2.0f,0.5f,2.0f),
+		platform_start, 
+		std::nullopt);
+	if (!platform_ref) return false;
+	const auto platform_hitbox = create_hitbox("moving_platform_hitbox", *platform_ref, glm::vec3(2.0f, 0.5f, 2.0f));
+	if (!platform_hitbox) return false;
+	moving_platforms.push_back({ *platform_ref, *platform_hitbox, platform_start, platform_end, 2.0f });
+	Supports.push_back(*platform_hitbox);
+
+	const auto fixed_platform_ref = create_triangle_model(
+		"platform", Model_Type::Platform, glm::vec3(0.45f, 0.65f, 0.3f),
+		ModelCategory::object, glm::vec3(0.0f), glm::vec3(1.0f),
+		glm::vec3(3.0f, 2.0f, -3.0f), std::nullopt);
+	if (!fixed_platform_ref) return false;
+	const auto fixed_platform_hitbox = create_hitbox("platform_hitbox", *fixed_platform_ref);
+	if (!fixed_platform_hitbox) return false;
+	Supports.push_back(*fixed_platform_hitbox);
+
+	const auto crystal_ref = create_triangle_model(
+		"crystal", Model_Type::Crystal, glm::vec3(0.1f, 0.9f, 1.0f),
+		ModelCategory::object, glm::vec3(0.0f), glm::vec3(0.5f),
+		glm::vec3(0.0f, 1.0f, -3.0f), std::nullopt);
+	if (!crystal_ref) return false;
+	const auto crystal_hitbox = create_hitbox("crystal_hitbox", *crystal_ref);
+	if (!crystal_hitbox) return false;
+	model_store.find_model(*crystal_hitbox)->is_on = false;
 
 	return true;
 }
@@ -1651,7 +1830,7 @@ bool add_camera(CameraStore& camera_store, Camera_Refs& camera_refs, const Model
 		std::optional<Camera_Parent_Attachment>{std::nullopt}
 		);
 	if (!world_camera) return false;
-	glm::vec3 transe = glm::vec3{ 10.0f,10.0f,10.0f } - camera_store.get_transform_info(*world_camera).translate;
+	glm::vec3 transe = glm::vec3{ 5.0f,5.0f,5.0f } - camera_store.get_transform_info(*world_camera).translate;
 	glm::vec3 rotate = glm::vec3{ -45.0f, 35.26439f, 30.0f } - camera_store.get_transform_info(*world_camera).rotation;
 	camera_store.camera_move(*world_camera, transe);
 	camera_store.camera_rotate(*world_camera, rotate);
@@ -1662,6 +1841,7 @@ bool add_camera(CameraStore& camera_store, Camera_Refs& camera_refs, const Model
 		glm::vec3(0.0f),
 		true
 	};
+
 	const auto perspective_camera = create_camera(
 		"perspective_camera",
 		Camera_Projection_Type::Perspective,
@@ -1673,8 +1853,23 @@ bool add_camera(CameraStore& camera_store, Camera_Refs& camera_refs, const Model
 		head_attachment);
 	if (!perspective_camera) return false;
 
+
+	const auto thrid_perspective_camera = create_camera(
+		"thrid_perspective_camera",
+		Camera_Projection_Type::Perspective,
+		Camera_Attachment_Type::At,
+		10.0f,
+		glm::radians(45.0f),
+		0.1f,
+		100.0f,
+		head_attachment);
+	if (!thrid_perspective_camera) return false;
+
+
+	camera_store.camera_rotate(*thrid_perspective_camera, glm::vec3(-45, 0, 0));
+
 	return add_active(*world_camera, 0.0f, 0.0f, 0.5f, 1.0f)
-		&& add_active(*perspective_camera, 0.5f, 0.0f, 0.5f, 1.0f);
+		&& add_active(*thrid_perspective_camera, 0.5f, 0.0f, 0.5f, 1.0f);
 }
 
 glm::vec3 animation_walk(ModelStore& modelstore, const Model_Refs& model_refs, float elapsed, float frame_delta) {
@@ -1743,8 +1938,19 @@ void animation(GLFWwindow* window, ModelStore& model_store, const Model_Refs& mo
 	}
 	if (animation_on.at("move")) {
 		state.walk_elapsed += frame_delta;
-		requested_move += animation_walk(model_store, model_refs, static_cast<float>(state.walk_elapsed),
+		const glm::vec3 forward_delta = animation_walk(model_store, model_refs, static_cast<float>(state.walk_elapsed),
 			static_cast<float>(frame_delta));
+		const auto pressed = [&](int key) { return glfwGetKey(window, key) == GLFW_PRESS ? 1.0f : 0.0f; };
+		glm::vec2 input(pressed(GLFW_KEY_D) - pressed(GLFW_KEY_A),
+			pressed(GLFW_KEY_W) - pressed(GLFW_KEY_S));
+		const float input_length = glm::length(input);
+		if (input_length > 0.0f) {
+			input /= input_length; // 대각선도 같은 속도로 이동한다.
+			// 머리의 수평 방향: A=Y+90, S=Y+180, D=Y+270.
+			const glm::vec3 right_delta(-forward_delta.z, 0.0f, forward_delta.x);
+			requested_move += forward_delta * input.y + right_delta * input.x;
+			// resolve_frame_motion()의 충돌 검사 후 move(body_ref, applied_move)로 적용한다.
+		}
 	}
 	else {
 		state.walk_elapsed = 0.0;
